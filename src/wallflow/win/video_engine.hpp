@@ -9,6 +9,7 @@
 #include <optional>
 
 #include "wallflow/desktop_layout.hpp"
+#include "wallflow/load_failures.hpp"
 #include "wallflow/loop_range.hpp"
 #include "wallflow/rotation.hpp"
 #include "wallflow/win/mpv_player.hpp"
@@ -83,6 +84,10 @@ public:
     // what should play (another folder, a new loop range for the video on screen).
     void switch_now(const VideoSource& video);
 
+    // Something changed that may help after too many failed loads (videos added to or
+    // deleted from the folder): try again. Does nothing if loading has not stopped.
+    void retry();
+
     // The video on screen (or loading for the screen), if any.
     [[nodiscard]] std::optional<VideoSource> current() const;
 
@@ -128,7 +133,7 @@ private:
     bool timer_is_switch_ = false;    // the armed timer swaps (instead of preloading)
     bool muted_ = true;
     int volume_ = 50;
-    int failures_ = 0;       // videos in a row that failed to load
+    LoadFailures failures_;  // failed loads in a row; never retry forever
     bool gave_up_ = false;   // nothing playable: stop trying
     Rotation rotation_{std::nullopt};
     NextVideo next_;

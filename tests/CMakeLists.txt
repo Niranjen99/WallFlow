@@ -19,6 +19,7 @@ add_executable(wallflow_tests
   test_version.cpp
   test_desktop_layout.cpp
   test_coverage.cpp
+  test_load_failures.cpp
   test_loop_range.cpp
   test_command_line.cpp
   test_playlist.cpp

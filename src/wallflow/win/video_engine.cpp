@@ -11,9 +11,6 @@ namespace wallflow::win {
 
 namespace {
 
-// After this many videos in a row fail to load, stop trying (e.g. a folder of broken files).
-constexpr int kMaxFailures = 10;
-
 // Seconds on a steady clock (never jumps when the PC's time is changed), for Rotation.
 double now() {
     using namespace std::chrono;
@@ -132,7 +129,17 @@ void VideoEngine::set_audio(bool muted, int volume) {
 void VideoEngine::set_rotation(std::optional<double> interval, NextVideo next) {
     rotation_.set_interval(next ? interval : std::nullopt);
     next_ = std::move(next);
+    failures_.retry();  // settings changed: worth trying again if loading had stopped
     replan();  // an on-time switch may now be earlier, later, or not happen at all
+}
+
+void VideoEngine::retry() {
+    if (!failures_.stopped()) {
+        return;
+    }
+    failures_.retry();
+    log(L"trying again after failed loads");
+    replan();
 }
 
 void VideoEngine::set_wait_for_loop_end(bool wait) {
@@ -266,6 +273,9 @@ void VideoEngine::arm_preload() {
 }
 
 void VideoEngine::prepare_waiting() {
+    if (failures_.stopped()) {
+        return;  // hold the last frame; retry() or a settings change starts loading again
+    }
     Slot& on = shown();
     Slot& wait = waiting();
     const double remaining = on.player->remaining().value_or(0);
@@ -291,12 +301,20 @@ void VideoEngine::prepare_waiting() {
 
     // Paused time does not count towards the interval, so this decision, made a little before
     // the loop end, is the same one that would be made at the loop end.
+    // The file on screen is gone (its loop start failed to load): switch whatever the time.
     std::optional<VideoSource> target;
-    if (next_ && rotation_.switch_at_loop_end(now(), remaining)) {
+    if (next_ && (failures_.must_switch() || rotation_.switch_at_loop_end(now(), remaining))) {
         target = next_();
     }
     waiting_is_switch_ = target.has_value() && *target != *on.video;  // one video: just loop
     if (!waiting_is_switch_) {
+        if (failures_.must_switch()) {
+            // Its loop cannot restart and there is no other video: hold its last frame.
+            failures_.stop();
+            log(L"the video on screen cannot be loaded again and there is no other: "
+                L"holding its last frame");
+            return;
+        }
         target = on.video;
     }
 
@@ -323,7 +341,7 @@ void VideoEngine::swap() {
 
     if (waiting_is_switch_) {
         rotation_.start_video(now(), paused_);
-        failures_ = 0;
+        failures_.switched();
         log(L"switched to " + name_of(*to.video));
     } else {
         log(L"loop restart");
@@ -357,7 +375,7 @@ void VideoEngine::handle_errors() {
     if (on.player->last_error() && !on.player->ready() && on.video) {
         log(L"cannot play " + name_of(*on.video) + L": " + to_wide(*on.player->last_error()));
         std::optional<VideoSource> next;
-        if (next_ && ++failures_ < kMaxFailures) {
+        if (failures_.shown_failed() == LoadFailures::Next::LoadAgain && next_) {
             next = next_();
         }
         if (next && *next != *on.video) {
@@ -374,17 +392,24 @@ void VideoEngine::handle_errors() {
         return;
     }
 
-    // The next video failed while preloading: skip it. The shown one keeps holding its last
-    // frame if the loop has already ended, so nothing visible goes wrong.
+    // The waiting player failed to load: the next video (skip it), or the loop start of the
+    // video on screen (its file was deleted: switch to another video). The shown one keeps
+    // holding its last frame if the loop has already ended, so nothing visible goes wrong.
     if (wait.video && wait.player->last_error() && !wait.player->ready()) {
-        log(L"cannot play " + name_of(*wait.video) + L", skipping it: " +
+        const bool was_loop_start = !waiting_is_switch_;
+        log(L"cannot play " + name_of(*wait.video) +
+            (was_loop_start ? L" again (deleted?), switching: " : L", skipping it: ") +
             to_wide(*wait.player->last_error()));
         wait.player->unload();
         wait.video.reset();
         switch_now_ = false;  // a forced switch to a broken file is dropped
-        if (++failures_ >= kMaxFailures) {
-            next_ = nullptr;  // stop rotating, keep looping what plays
-            log(L"too many videos failed: rotation stopped");
+        waiting_is_switch_ = false;
+        if (failures_.waiting_failed(was_loop_start) == LoadFailures::Next::Stop) {
+            // Load nothing more until the folder or the settings change (retry()). Before
+            // v0.5.4 this retried at once, forever: a busy loop.
+            log(L"too many failed loads in a row: holding the last frame until the folder or "
+                L"the settings change");
+            return;
         }
         prepare_waiting();
     }

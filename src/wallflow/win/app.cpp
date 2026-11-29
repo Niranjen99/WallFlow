@@ -301,6 +301,11 @@ void App::rescan_folder() {
         start_player();
         return;
     }
+    // Loading may have stopped after failures (e.g. the last other video was deleted): a new
+    // file in the folder may fix that.
+    if (engine_playing_ && engine_) {
+        engine_->retry();
+    }
     // The "only" video was added to or deleted from the folder: play it, or rotate again.
     if (engine_playing_ && !previewing_ && only_video().has_value() != only_active_) {
         apply_rotation();

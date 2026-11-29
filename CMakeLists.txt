@@ -57,6 +57,7 @@ add_library(wallflow_core
   src/wallflow/desktop_layout.cpp
   src/wallflow/coverage.cpp
   src/wallflow/loop_range.cpp
+  src/wallflow/load_failures.cpp
   src/wallflow/command_line.cpp
   src/wallflow/playlist.cpp
   src/wallflow/rotation.cpp
