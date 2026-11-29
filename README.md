@@ -129,6 +129,8 @@ The choice is made by a pure function over a snapshot of the window tree, so bot
 
 The message's two arguments are undocumented too, and the usual `0, 0` is not enough everywhere: on a laptop with Windows animations turned off, Explorer answered it but created no layer, and WallFlow gave up with "could not find the desktop to draw on". A small diagnostic script showed that `0xD, 1` does create it there, so WallFlow sends both. If attaching still fails, the log (`WALLFLOW_LOG`) records the desktop window layout it saw.
 
+Being attached once is not enough. After the PC woke from sleep, the app was still playing, but the static wallpaper's `WorkerW` sat *above* WallFlow's window inside `Progman`, so the desktop showed the plain picture. Now, on resume, display on, unlock and a Windows wallpaper change, WallFlow checks the order (again 3 s later, in case Explorer reorders after it) and moves its window back below the icons if the `WorkerW` covers it. These events are pushed by Windows, so this adds no polling either. The check ("is a `WorkerW` sibling above ours?") is another pure function over the window snapshot, tested with the real broken layout.
+
 ## How it knows when to pause
 
 Nothing is polled. WallFlow subscribes to Windows' accessibility events (`SetWinEventHook`): focus changes, windows shown, hidden, minimized, cloaked, moved or resized. A burst of events (dragging a window sends dozens) is collapsed into one check 200 ms after it ends. The check takes a snapshot of the visible windows and asks a pure, unit-tested function whether one covers the monitor:
