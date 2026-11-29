@@ -80,6 +80,12 @@ private:
     void check_coverage();
     void update_pause();
 
+    // After sleep, unlock or display on, Explorer's static wallpaper can end up above our
+    // video. Checks now and once more a little later (Explorer may reorder after us), and
+    // puts our windows back below the icons if needed.
+    void check_stacking(const wchar_t* reason);
+    void check_stacking_now();
+
     HINSTANCE instance_;
     HWND hwnd_ = nullptr;
     UINT taskbar_created_ = 0;  // message number Windows assigns to "TaskbarCreated"

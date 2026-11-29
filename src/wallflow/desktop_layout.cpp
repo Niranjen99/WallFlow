@@ -1,5 +1,6 @@
 #include "wallflow/desktop_layout.hpp"
 
+#include <algorithm>
 #include <string_view>
 #include <vector>
 
@@ -59,6 +60,38 @@ std::optional<AttachPlan> plan_attach(std::span<const WindowInfo> windows) {
         }
     }
     return std::nullopt;
+}
+
+bool below_wallpaper_layer(std::span<const WindowInfo> windows, std::uintptr_t window) {
+    std::uintptr_t parent = 0;
+    for (const auto& w : windows) {
+        if (w.handle == window) {
+            parent = w.parent;
+            break;
+        }
+    }
+    if (parent == 0) {
+        return false;
+    }
+    const bool parent_is_progman = std::any_of(windows.begin(), windows.end(), [&](const auto& w) {
+        return w.handle == parent && w.parent == 0 && w.class_name == kProgman;
+    });
+    if (!parent_is_progman) {
+        return false;
+    }
+    // Walk the siblings from the top down: meeting a WorkerW before ourselves means it covers us.
+    for (const auto& w : windows) {
+        if (w.parent != parent) {
+            continue;
+        }
+        if (w.handle == window) {
+            return false;
+        }
+        if (w.class_name == kWorkerW) {
+            return true;
+        }
+    }
+    return false;
 }
 
 std::wstring describe_desktop(std::span<const WindowInfo> windows) {

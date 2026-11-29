@@ -18,6 +18,9 @@ std::vector<WindowInfo> snapshot_desktop();
 // desktop is not ready yet (the caller should try again a little later).
 std::optional<DesktopLayout> attach_behind_icons(HWND window);
 
+// True if Explorer's static wallpaper layer is now above `window` (see below_wallpaper_layer).
+bool is_below_wallpaper_layer(HWND window);
+
 // Asks the window we were attached to (and its children) to repaint, so no leftover frame
 // of our window stays visible after it is gone.
 void repaint(HWND parent);

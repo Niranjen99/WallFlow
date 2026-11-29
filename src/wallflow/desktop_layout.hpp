@@ -36,6 +36,12 @@ struct AttachPlan {
 // if the desktop is not ready (for example, Explorer has not created the wallpaper layer).
 std::optional<AttachPlan> plan_attach(std::span<const WindowInfo> windows);
 
+// True if `window` is a child of Progman with a WorkerW sibling ABOVE it in z-order: the
+// static wallpaper then covers our video (seen after sleep and resume, 2026-11-29).
+// Children must be listed in z-order (topmost first), as EnumChildWindows reports them.
+// False when the window is not in the snapshot or not a child of Progman (classic layout).
+bool below_wallpaper_layer(std::span<const WindowInfo> windows, std::uintptr_t window);
+
 // A short text picture of the parts of the snapshot plan_attach() looks at: every Progman
 // and every WorkerW that has children, with those children. Written to the log when attaching
 // fails, so a bug report from another PC shows its desktop layout.

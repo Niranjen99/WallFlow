@@ -127,3 +127,55 @@ TEST(DesktopLayout, ChildrenOfOtherWindowsAreIgnored) {
     EXPECT_EQ(plan->layout, DesktopLayout::Modern);
     EXPECT_EQ(plan->parent, 0x60u);
 }
+
+// Shape of this machine's desktop after sleep and resume (2026-11-29): Explorer's WorkerW
+// had moved above both WallFlow windows, so the static wallpaper hid the video.
+TEST(BelowWallpaperLayer, DetectsTheStaticWallpaperAboveUs) {
+    const std::vector<WindowInfo> windows{
+        {0xA01, 0, L"WorkerW"},
+        {0x206, 0, L"Progman"},
+        {0x2D5, 0x206, L"SHELLDLL_DefView"},
+        {0x540, 0x206, L"WorkerW"},
+        {0x1E0, 0x206, L"WallFlow.Wallpaper"},
+        {0xC00, 0x206, L"WallFlow.Wallpaper"},
+    };
+    EXPECT_TRUE(wallflow::below_wallpaper_layer(windows, 0x1E0));
+    EXPECT_TRUE(wallflow::below_wallpaper_layer(windows, 0xC00));
+}
+
+TEST(BelowWallpaperLayer, CorrectOrderIsNotReported) {
+    const std::vector<WindowInfo> windows{
+        {0x206, 0, L"Progman"},
+        {0x2D5, 0x206, L"SHELLDLL_DefView"},
+        {0x1E0, 0x206, L"WallFlow.Wallpaper"},
+        {0xC00, 0x206, L"WallFlow.Wallpaper"},
+        {0x540, 0x206, L"WorkerW"},
+    };
+    EXPECT_FALSE(wallflow::below_wallpaper_layer(windows, 0x1E0));
+    EXPECT_FALSE(wallflow::below_wallpaper_layer(windows, 0xC00));
+}
+
+TEST(BelowWallpaperLayer, OnlyTheCoveredWindowIsReported) {
+    const std::vector<WindowInfo> windows{
+        {0x206, 0, L"Progman"},
+        {0x2D5, 0x206, L"SHELLDLL_DefView"},
+        {0x1E0, 0x206, L"WallFlow.Wallpaper"},
+        {0x540, 0x206, L"WorkerW"},
+        {0xC00, 0x206, L"WallFlow.Wallpaper"},
+    };
+    EXPECT_FALSE(wallflow::below_wallpaper_layer(windows, 0x1E0));
+    EXPECT_TRUE(wallflow::below_wallpaper_layer(windows, 0xC00));
+}
+
+TEST(BelowWallpaperLayer, ClassicLayoutAndUnknownWindowsAreNeverCovered) {
+    const std::vector<WindowInfo> windows{
+        {0x20, 0, L"WorkerW"},
+        {0x21, 0x20, L"SHELLDLL_DefView"},
+        {0x40, 0, L"WorkerW"},              // wallpaper layer: our window is its child
+        {0x41, 0x40, L"WallFlow.Wallpaper"},
+        {0x60, 0, L"Progman"},
+    };
+    EXPECT_FALSE(wallflow::below_wallpaper_layer(windows, 0x41));
+    EXPECT_FALSE(wallflow::below_wallpaper_layer(windows, 0x999));  // not in the snapshot
+    EXPECT_FALSE(wallflow::below_wallpaper_layer(std::vector<WindowInfo>{}, 0x41));
+}

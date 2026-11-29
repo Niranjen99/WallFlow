@@ -40,6 +40,9 @@ constexpr UINT kSettingsDelayMs = 300;
 // Window events come in bursts (dragging a window sends dozens). The check runs once, this
 // long after the last event of a burst.
 constexpr UINT kCoverageDelayMs = 200;
+constexpr UINT_PTR kStackingTimer = 6;
+// Second check after a resume/unlock: Explorer may still be redrawing the desktop at first.
+constexpr UINT kStackingDelayMs = 3000;
 
 Rect primary_monitor() {
     MONITORINFO info{};
@@ -487,10 +490,29 @@ void App::update_pause() {
     }
 }
 
+void App::check_stacking(const wchar_t* reason) {
+    log(std::wstring(L"checking the window order (") + reason + L")");
+    check_stacking_now();
+    // SetTimer with the same id restarts it, so a burst of triggers gives one late check.
+    ::SetTimer(hwnd_, kStackingTimer, kStackingDelayMs, nullptr);
+}
+
+void App::check_stacking_now() {
+    // Only while attached: during an attach retry the engine is not behind the icons yet.
+    if (!engine_ || !engine_->alive() || !engine_playing_) {
+        return;
+    }
+    if (engine_->below_wallpaper_layer()) {
+        log(L"Windows' static wallpaper covered the video: putting the video back on top of it");
+        engine_->attach();
+    }
+}
+
 void App::quit() {
     // Remove the wallpaper and the tray icon while the controller window still exists (the
     // tray icon is identified by its owner window), then end the message loop.
     ::KillTimer(hwnd_, kAttachTimer);
+    ::KillTimer(hwnd_, kStackingTimer);
     ::KillTimer(hwnd_, kFolderTimer);
     ::KillTimer(hwnd_, kSettingsTimer);
     if (settings_window_) {
@@ -573,6 +595,9 @@ LRESULT App::on_message(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) {
             } else if (wparam == kCoverageTimer) {
                 ::KillTimer(hwnd, kCoverageTimer);  // timers repeat; this one should fire once
                 check_coverage();
+            } else if (wparam == kStackingTimer) {
+                ::KillTimer(hwnd, kStackingTimer);
+                check_stacking_now();
             }
             return 0;
 
@@ -581,10 +606,20 @@ LRESULT App::on_message(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) {
                 locked_ = wparam == WTS_SESSION_LOCK;
                 log(locked_ ? L"session locked" : L"session unlocked");
                 update_pause();
+                if (!locked_) {
+                    check_stacking(L"unlocked");
+                }
             }
             return 0;
 
         case WM_POWERBROADCAST:
+            // Sent to every top-level window after sleep or hibernate (classic S3/S4 sleep;
+            // Modern Standby PCs may only send "display on", handled below).
+            if (wparam == PBT_APMRESUMEAUTOMATIC) {
+                log(L"resumed from sleep");
+                check_stacking(L"resumed");
+                return TRUE;
+            }
             if (wparam == PBT_POWERSETTINGCHANGE) {
                 // lparam points at a block Windows owns, valid only during this message.
                 const auto* setting = reinterpret_cast<const POWERBROADCAST_SETTING*>(lparam);
@@ -596,12 +631,18 @@ LRESULT App::on_message(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) {
                     display_off_ = state == 0;
                     log(display_off_ ? L"display off" : L"display on");
                     update_pause();
+                    if (!display_off_) {
+                        check_stacking(L"display on");
+                    }
                 }
                 return TRUE;
             }
             break;
 
         case WM_SETTINGCHANGE:
+            if (wparam == SPI_SETDESKWALLPAPER) {
+                check_stacking(L"Windows wallpaper changed");
+            }
             if (is_theme_change(lparam)) {
                 log(apps_use_dark_theme() ? L"theme: dark" : L"theme: light");
                 refresh_menu_theme();

@@ -110,6 +110,10 @@ std::optional<DesktopLayout> attach_behind_icons(HWND window) {
     return plan->layout;
 }
 
+bool is_below_wallpaper_layer(HWND window) {
+    return below_wallpaper_layer(snapshot_desktop(), to_id(window));
+}
+
 void repaint(HWND parent) {
     if (parent != nullptr) {
         ::RedrawWindow(parent, nullptr, nullptr, RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN);

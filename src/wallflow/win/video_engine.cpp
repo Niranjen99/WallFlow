@@ -4,6 +4,7 @@
 #include <cmath>
 #include <string>
 
+#include "wallflow/win/desktop.hpp"
 #include "wallflow/win/log.hpp"
 
 namespace wallflow::win {
@@ -46,6 +47,15 @@ std::optional<DesktopLayout> VideoEngine::attach() {
         }
     }
     return layout;
+}
+
+bool VideoEngine::below_wallpaper_layer() const {
+    for (const Slot& slot : slots_) {
+        if (is_below_wallpaper_layer(slot.window->hwnd())) {
+            return true;
+        }
+    }
+    return false;
 }
 
 bool VideoEngine::alive() const noexcept {

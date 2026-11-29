@@ -54,6 +54,9 @@ public:
     // Returns nothing if the desktop is not ready yet.
     std::optional<DesktopLayout> attach();
 
+    // True if Explorer's static wallpaper layer ended up above one of our windows.
+    [[nodiscard]] bool below_wallpaper_layer() const;
+
     // False once a window is gone (Explorer restarted and took it down).
     [[nodiscard]] bool alive() const noexcept;
 
