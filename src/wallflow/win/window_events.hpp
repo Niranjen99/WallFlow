@@ -14,11 +14,15 @@ namespace wallflow::win {
 // events, such as dragging a window, therefore ends in a single WM_TIMER `delay_ms` after it
 // calms down. No polling: when nothing happens, nothing runs.
 //
+// Separately, when Explorer shows a wallpaper layer inside Progman (is_wallpaper_layer), it
+// (re)starts `layer_timer_id`: the video may now be covered and its order must be checked.
+//
 // Only one instance may exist at a time (the hook callback has no context pointer, see .cpp).
 // Create and destroy it on the thread that runs the message loop.
 class WindowEvents {
 public:
-    WindowEvents(HWND window, UINT_PTR timer_id, UINT delay_ms);
+    WindowEvents(HWND window, UINT_PTR timer_id, UINT delay_ms, UINT_PTR layer_timer_id,
+                 UINT layer_delay_ms);
     ~WindowEvents();
 
     WindowEvents(const WindowEvents&) = delete;
@@ -32,6 +36,8 @@ private:
     HWND window_;
     UINT_PTR timer_id_;
     UINT delay_ms_;
+    UINT_PTR layer_timer_id_;
+    UINT layer_delay_ms_;
     std::vector<HWINEVENTHOOK> hooks_;
     HWINEVENTHOOK move_hook_ = nullptr;  // location changes, only for the foreground process
     DWORD move_process_ = 0;

@@ -43,6 +43,10 @@ constexpr UINT kCoverageDelayMs = 200;
 constexpr UINT_PTR kStackingTimer = 6;
 // Second check after a resume/unlock: Explorer may still be redrawing the desktop at first.
 constexpr UINT kStackingDelayMs = 3000;
+constexpr UINT_PTR kLayerTimer = 7;
+// Explorer shows a new wallpaper layer (Spotlight's new picture): check the order once its burst
+// of window changes is over.
+constexpr UINT kLayerDelayMs = 200;
 
 Rect primary_monitor() {
     MONITORINFO info{};
@@ -82,7 +86,8 @@ App::App(HINSTANCE instance, CommandLine start) : instance_(instance), start_(st
     ::WTSRegisterSessionNotification(hwnd_, NOTIFY_FOR_THIS_SESSION);
     display_notify_ = ::RegisterPowerSettingNotification(hwnd_, &GUID_CONSOLE_DISPLAY_STATE,
                                                          DEVICE_NOTIFY_WINDOW_HANDLE);
-    events_ = std::make_unique<WindowEvents>(hwnd_, kCoverageTimer, kCoverageDelayMs);
+    events_ = std::make_unique<WindowEvents>(hwnd_, kCoverageTimer, kCoverageDelayMs, kLayerTimer,
+                                             kLayerDelayMs);
 
     // Settings first: they decide what plays. A failure here (no AppData?) is not fatal: the
     // defaults apply and nothing is saved.
@@ -603,6 +608,9 @@ LRESULT App::on_message(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) {
             } else if (wparam == kStackingTimer) {
                 ::KillTimer(hwnd, kStackingTimer);
                 check_stacking_now();
+            } else if (wparam == kLayerTimer) {
+                ::KillTimer(hwnd, kLayerTimer);
+                check_stacking(L"Windows showed a new wallpaper layer");
             }
             return 0;
 

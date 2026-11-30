@@ -94,6 +94,11 @@ bool below_wallpaper_layer(std::span<const WindowInfo> windows, std::uintptr_t w
     return false;
 }
 
+bool is_wallpaper_layer(std::wstring_view class_name, std::wstring_view parent_class,
+                        bool parent_is_top_level) {
+    return parent_is_top_level && class_name == kWorkerW && parent_class == kProgman;
+}
+
 std::wstring describe_desktop(std::span<const WindowInfo> windows) {
     std::wstring text;
     std::size_t other_workerw = 0;

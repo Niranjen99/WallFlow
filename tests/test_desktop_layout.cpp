@@ -179,3 +179,16 @@ TEST(BelowWallpaperLayer, ClassicLayoutAndUnknownWindowsAreNeverCovered) {
     EXPECT_FALSE(wallflow::below_wallpaper_layer(windows, 0x999));  // not in the snapshot
     EXPECT_FALSE(wallflow::below_wallpaper_layer(std::vector<WindowInfo>{}, 0x41));
 }
+
+// Windows Spotlight's new picture (2026-11-30): Explorer shows a new WorkerW inside Progman.
+TEST(IsWallpaperLayer, WorkerWInsideTopLevelProgman) {
+    EXPECT_TRUE(wallflow::is_wallpaper_layer(L"WorkerW", L"Progman", true));
+}
+
+TEST(IsWallpaperLayer, OtherChildWindowsAreIgnored) {
+    EXPECT_FALSE(wallflow::is_wallpaper_layer(L"SHELLDLL_DefView", L"Progman", true));
+    EXPECT_FALSE(wallflow::is_wallpaper_layer(L"WallFlow.Wallpaper", L"Progman", true));
+    EXPECT_FALSE(wallflow::is_wallpaper_layer(L"WorkerW", L"WorkerW", true));    // classic layout
+    EXPECT_FALSE(wallflow::is_wallpaper_layer(L"WorkerW", L"Progman", false));   // not the real Progman
+    EXPECT_FALSE(wallflow::is_wallpaper_layer(L"Chrome_RenderWidgetHostHWND", L"Chrome_WidgetWin_1", true));
+}

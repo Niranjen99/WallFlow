@@ -4,6 +4,9 @@
 
 #include <array>
 #include <stdexcept>
+#include <string_view>
+
+#include "wallflow/desktop_layout.hpp"
 
 namespace wallflow::win {
 
@@ -37,10 +40,33 @@ bool is_top_level(HWND hwnd) {
     return ::GetAncestor(hwnd, GA_PARENT) == ::GetDesktopWindow();
 }
 
+std::wstring_view class_of(HWND hwnd, std::array<wchar_t, 64>& buffer) {
+    const int length = ::GetClassNameW(hwnd, buffer.data(), static_cast<int>(buffer.size()));
+    return {buffer.data(), length > 0 ? static_cast<std::size_t>(length) : 0};
+}
+
+// Two class-name lookups, no snapshot: this runs for every child window shown on the PC.
+bool is_layer_window(HWND hwnd) {
+    std::array<wchar_t, 64> own{};
+    const std::wstring_view own_class = class_of(hwnd, own);
+    if (own_class != L"WorkerW") {
+        return false;  // the common case: one cheap call and out
+    }
+    HWND parent = ::GetAncestor(hwnd, GA_PARENT);
+    std::array<wchar_t, 64> parents{};
+    return parent != nullptr &&
+           is_wallpaper_layer(own_class, class_of(parent, parents), is_top_level(parent));
+}
+
 }  // namespace
 
-WindowEvents::WindowEvents(HWND window, UINT_PTR timer_id, UINT delay_ms)
-    : window_(window), timer_id_(timer_id), delay_ms_(delay_ms) {
+WindowEvents::WindowEvents(HWND window, UINT_PTR timer_id, UINT delay_ms, UINT_PTR layer_timer_id,
+                           UINT layer_delay_ms)
+    : window_(window),
+      timer_id_(timer_id),
+      delay_ms_(delay_ms),
+      layer_timer_id_(layer_timer_id),
+      layer_delay_ms_(layer_delay_ms) {
     if (t_instance != nullptr) {
         throw std::logic_error("only one WindowEvents may exist at a time");
     }
@@ -61,6 +87,7 @@ WindowEvents::~WindowEvents() {
         ::UnhookWinEvent(move_hook_);
     }
     ::KillTimer(window_, timer_id_);
+    ::KillTimer(window_, layer_timer_id_);
     t_instance = nullptr;
 }
 
@@ -86,10 +113,16 @@ void WindowEvents::watch_moves_of(HWND foreground) {
 void CALLBACK WindowEvents::on_event(HWINEVENTHOOK, DWORD event, HWND hwnd, LONG id_object,
                                      LONG id_child, DWORD, DWORD) {
     WindowEvents* self = t_instance;
-    // Only events about whole top-level windows: not the caret, scroll bars, menu items or
-    // child windows (a browser shows and hides child windows all the time).
-    if (self == nullptr || hwnd == nullptr || id_object != OBJID_WINDOW ||
-        id_child != CHILDID_SELF || !is_top_level(hwnd)) {
+    // Only events about whole windows: not the caret, scroll bars or menu items.
+    if (self == nullptr || hwnd == nullptr || id_object != OBJID_WINDOW || id_child != CHILDID_SELF) {
+        return;
+    }
+    if (!is_top_level(hwnd)) {
+        // Child windows don't change coverage (a browser shows and hides them all the time),
+        // with one exception: Explorer showing a new wallpaper layer over our video.
+        if (event == EVENT_OBJECT_SHOW && is_layer_window(hwnd)) {
+            ::SetTimer(self->window_, self->layer_timer_id_, self->layer_delay_ms_, nullptr);
+        }
         return;
     }
     if (event == EVENT_SYSTEM_FOREGROUND) {

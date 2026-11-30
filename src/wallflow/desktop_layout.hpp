@@ -4,6 +4,7 @@
 #include <optional>
 #include <span>
 #include <string>
+#include <string_view>
 
 namespace wallflow {
 
@@ -41,6 +42,13 @@ std::optional<AttachPlan> plan_attach(std::span<const WindowInfo> windows);
 // Children must be listed in z-order (topmost first), as EnumChildWindows reports them.
 // False when the window is not in the snapshot or not a child of Progman (classic layout).
 bool below_wallpaper_layer(std::span<const WindowInfo> windows, std::uintptr_t window);
+
+// True for Explorer's wallpaper layer of the modern layout: a WorkerW whose parent is the
+// top-level Progman. Explorer creates a NEW one on top of its siblings whenever it changes the
+// picture without telling apps (Windows Spotlight's daily picture, "Next background"; seen
+// 2026-11-30), so seeing one appear means our video may be covered.
+bool is_wallpaper_layer(std::wstring_view class_name, std::wstring_view parent_class,
+                        bool parent_is_top_level);
 
 // A short text picture of the parts of the snapshot plan_attach() looks at: every Progman
 // and every WorkerW that has children, with those children. Written to the log when attaching
