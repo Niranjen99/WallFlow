@@ -131,6 +131,8 @@ The message's two arguments are undocumented too, and the usual `0, 0` is not en
 
 Being attached once is not enough. After the PC woke from sleep, the app was still playing, but the static wallpaper's `WorkerW` sat *above* WallFlow's window inside `Progman`, so the desktop showed the plain picture. Now, on resume, display on, unlock and a Windows wallpaper change, WallFlow checks the order (again 3 s later, in case Explorer reorders after it) and moves its window back below the icons if the `WorkerW` covers it. These events are pushed by Windows, so this adds no polling either. The check ("is a `WorkerW` sibling above ours?") is another pure function over the window snapshot, tested with the real broken layout.
 
+That list of events turned out to be incomplete: with Windows Spotlight as the desktop background, Explorer creates a *new* `WorkerW` on top of WallFlow each time Spotlight changes the picture, and tells no app about it. The trigger was reproduced by invoking the desktop menu's "Next background" item from a script. So WallFlow now also watches for the effect itself: its existing `EVENT_OBJECT_SHOW` hook, which used to ignore child windows, now notices a `WorkerW` shown inside `Progman` and runs the same order check 200 ms later. It costs one class-name lookup per child window shown, and still no polling.
+
 ## How it knows when to pause
 
 Nothing is polled. WallFlow subscribes to Windows' accessibility events (`SetWinEventHook`): focus changes, windows shown, hidden, minimized, cloaked, moved or resized. A burst of events (dragging a window sends dozens) is collapsed into one check 200 ms after it ends. The check takes a snapshot of the visible windows and asks a pure, unit-tested function whether one covers the monitor:
