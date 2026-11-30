@@ -142,6 +142,8 @@ Nothing is polled. WallFlow subscribes to Windows' accessibility events (`SetWin
 
 Lock/unlock (`WTSRegisterSessionNotification`) and display on/off (`RegisterPowerSettingNotification`) are pushed by Windows the same way.
 
+A wallpaper must also never keep the PC awake. mpv, made for watching films, by default tells Windows "keep the system awake and the display on" while a video plays (`stop-screensaver`), so up to v0.5.5 the display never turned off and the PC never slept on its timer. WallFlow now sets `stop-screensaver=no`. Checked by reading the system-wide execution state (`CallNtPowerInformation(SystemExecutionState)`, no admin needed): "system and display required" with v0.5.5 running, nothing with v0.5.6. Turning the display off then pauses the video (0.00 s CPU in 5 s); after waking and unlocking, it plays on.
+
 ## How it loops without a gap
 
 The obvious way to loop part of a video is to seek back to the start at the end (mpv's built-in A-B loop does this). A seek has to decode from the keyframe before the start point, so the picture freezes for a moment at every loop.
