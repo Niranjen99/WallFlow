@@ -47,6 +47,10 @@ MpvPlayer::MpvPlayer(HWND window, std::function<void()> wakeup)
     set_option(mpv, "input-default-bindings", "no");  // keys and mouse do nothing
     set_option(mpv, "input-vo-keyboard", "no");
     set_option(mpv, "cursor-autohide", "no");
+    // mpv's default (made for watching films) tells Windows "keep the PC awake and the display
+    // on" while a video plays. A wallpaper must never do that: the PC could not sleep and the
+    // display never turned off (found 2026-11-30). The app pauses itself on display off instead.
+    set_option(mpv, "stop-screensaver", "no");
 
     // Troubleshooting: set the environment variable WALLFLOW_MPV_LOG to a file path and mpv
     // writes its detailed log there (which decoder, hardware decoding, errors).
