@@ -61,11 +61,13 @@ add_library(wallflow_core
   src/wallflow/command_line.cpp
   src/wallflow/playlist.cpp
   src/wallflow/rotation.cpp
+  src/wallflow/monitors.cpp
   src/wallflow/settings.cpp
   src/wallflow/settings_form.cpp
   src/wallflow/win/log.cpp
   src/wallflow/win/window_events.cpp
   src/wallflow/win/desktop.cpp
+  src/wallflow/win/monitor_list.cpp
   src/wallflow/win/wallpaper_window.cpp
   src/wallflow/win/tray_icon.cpp
   src/wallflow/win/app.cpp
@@ -80,7 +82,7 @@ add_library(wallflow_core
 target_include_directories(wallflow_core PUBLIC src)
 target_compile_definitions(wallflow_core PRIVATE WALLFLOW_VERSION="${PROJECT_VERSION}")
 # dwmapi: DwmGetWindowAttribute (cloaked windows). wtsapi32: lock/unlock notifications.
-target_link_libraries(wallflow_core PUBLIC wallflow_options libmpv dwmapi wtsapi32 shell32 ole32 advapi32 comctl32 uxtheme gdiplus)
+target_link_libraries(wallflow_core PUBLIC wallflow_options libmpv dwmapi wtsapi32 shell32 ole32 advapi32 comctl32 uxtheme gdiplus shcore)
 target_link_libraries(wallflow_core PRIVATE nlohmann_json::nlohmann_json)
 
 # The exe's resources: icon and version info. configure_file fills in the version and the

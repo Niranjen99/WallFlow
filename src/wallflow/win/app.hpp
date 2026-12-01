@@ -3,8 +3,10 @@
 #include <windows.h>
 
 #include <memory>
+#include <vector>
 
 #include "wallflow/command_line.hpp"
+#include "wallflow/monitors.hpp"
 #include "wallflow/playlist.hpp"
 #include "wallflow/settings.hpp"
 #include "wallflow/win/folder_watcher.hpp"
@@ -88,6 +90,8 @@ private:
     // puts our windows back below the icons if needed.
     void check_stacking(const wchar_t* reason);
     void check_stacking_now();
+    // Lists the monitors again and logs what changed (all of them the first time).
+    void update_monitors();
 
     HINSTANCE instance_;
     HWND hwnd_ = nullptr;
@@ -97,6 +101,7 @@ private:
     std::unique_ptr<VideoEngine> engine_;
     bool engine_playing_ = false;  // play() was called on the current engine
     std::unique_ptr<Playlist> playlist_;  // with --folder
+    std::vector<MonitorInfo> monitors_;   // as last listed (start, display changes)
     std::unique_ptr<FolderWatcher> folder_watcher_;
     std::filesystem::path watched_folder_;  // the folder folder_watcher_ watches
     Settings settings_;

@@ -24,6 +24,7 @@ add_executable(wallflow_tests
   test_command_line.cpp
   test_playlist.cpp
   test_rotation.cpp
+  test_monitors.cpp
   test_folder_watcher.cpp
   test_settings.cpp
   test_settings_form.cpp

@@ -11,6 +11,7 @@ struct Rect {
     long top = 0;
     long right = 0;
     long bottom = 0;
+    friend bool operator==(const Rect&, const Rect&) = default;
 };
 
 // What we know about one top-level window, collected by the Win32 code (win/window_events).

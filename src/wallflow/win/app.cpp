@@ -2,6 +2,7 @@
 
 #include <wtsapi32.h>
 
+#include <algorithm>
 #include <cstring>
 #include <random>
 #include <utility>
@@ -13,6 +14,7 @@
 #include "wallflow/win/autostart.hpp"
 #include "wallflow/win/desktop.hpp"
 #include "wallflow/win/log.hpp"
+#include "wallflow/win/monitor_list.hpp"
 #include "wallflow/win/settings_file.hpp"
 #include "wallflow/win/theme.hpp"
 
@@ -103,8 +105,38 @@ App::App(HINSTANCE instance, CommandLine start) : instance_(instance), start_(st
         log(L"settings file not available: " + to_wide(e.what()));
     }
 
+    update_monitors();
     check_coverage();  // something may already be maximized when WallFlow starts
     start_wallpaper();
+}
+
+void App::update_monitors() {
+    std::vector<MonitorInfo> now = in_display_order(list_monitors());
+    const MonitorChanges changes = compare_monitors(monitors_, now);
+    // One log line per monitor: number, place, size, position, scaling, id.
+    auto line = [&now](const wchar_t* what, const MonitorInfo& m) {
+        const auto at = std::find(now.begin(), now.end(), m);
+        const std::wstring number = at == now.end() ? L"-" : std::to_wstring(at - now.begin() + 1);
+        log(std::wstring(what) + L"monitor " + number + L": " + describe(m, now) + L" at (" +
+            std::to_wstring(m.rect.left) + L"," + std::to_wstring(m.rect.top) + L"), " +
+            std::to_wstring(m.dpi * 100 / 96) + L"%, " + m.device + L", id " + m.id);
+    };
+    if (monitors_.empty()) {
+        for (const MonitorInfo& m : now) {
+            line(L"", m);
+        }
+    } else {
+        for (const MonitorInfo& m : changes.added) {
+            line(L"added ", m);
+        }
+        for (const MonitorInfo& m : changes.removed) {
+            log(L"removed monitor: " + m.device + L", id " + m.id);
+        }
+        for (const MonitorInfo& m : changes.moved) {
+            line(L"changed ", m);
+        }
+    }
+    monitors_ = std::move(now);
 }
 
 App::~App() {
@@ -680,6 +712,7 @@ LRESULT App::on_message(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) {
             break;
 
         case WM_DISPLAYCHANGE:
+            update_monitors();
             // Resolution or monitor layout changed: fit the primary monitor again.
             if (engine_ && engine_->alive()) {
                 engine_->attach();
