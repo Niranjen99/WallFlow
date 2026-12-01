@@ -54,7 +54,7 @@ enum ControlId : int {
     kVideoList,
     kLoopStart,
     kLoopEnd,
-    kWholeVideo,
+    kResetLoop,
     kCompatible,
     kOnlyVideo,
     kPreview,
@@ -64,7 +64,7 @@ enum ControlId : int {
 
 // Client area size in pixels at 100% scaling (96 DPI); scale() converts.
 constexpr int kWidth = 520;
-constexpr int kHeight = 700;
+constexpr int kHeight = 672;
 constexpr int kMargin = 20;
 
 // Windows 11 style colours. The accent is the logo's violet, so the window matches the icon.
@@ -72,6 +72,7 @@ constexpr COLORREF kLightBackground = RGB(243, 243, 243);
 constexpr COLORREF kDarkBackground = RGB(32, 32, 32);
 
 constexpr wchar_t kLoopTooltip[] =
+    L"Seconds (2, 4.5) or minutes:seconds (1:30). Empty: the start or end of the video.\n\n"
     L"Memory: a loop of 4 seconds or less keeps a second video player loaded all the time, "
     L"which roughly doubles WallFlow's memory use. Longer loops load it only for the last "
     L"2 seconds of each loop.";
@@ -266,7 +267,6 @@ void SettingsWindow::create_window() {
     layout();
     apply_theme();  // before the window is first shown, so it never flashes white in dark mode
     fill_from_settings();
-    set_status(L"Change what you like, then click Apply.", false);
 }
 
 void SettingsWindow::create_fonts() {
@@ -304,14 +304,14 @@ void SettingsWindow::create_controls() {
     interval_ = add(WC_EDITW, L"", field, kInterval, WS_EX_CLIENTEDGE);
     interval_hint_ = add(WC_STATICW, L"seconds (at least 10)", label);
     wait_loop_ = add(WC_BUTTONW, L"Wait for the loop to end before switching", toggle, kWaitForLoopEnd);
-    shuffle_ = add(WC_BUTTONW, L"Shuffle (random order, each video once per round)", toggle, kShuffle);
+    shuffle_ = add(WC_BUTTONW, L"Shuffle", toggle, kShuffle);
     mute_ = add(WC_BUTTONW, L"Mute", toggle, kMute);
     volume_label_ = add(WC_STATICW, L"Volume", label);
     volume_ = add(TRACKBAR_CLASSW, L"", TBS_HORZ | TBS_NOTICKS | TBS_BOTH | WS_TABSTOP, kVolume);
     ::SendMessageW(volume_, TBM_SETRANGE, FALSE, MAKELPARAM(0, 100));
     ::SendMessageW(volume_, TBM_SETPAGESIZE, 0, 10);
     volume_value_ = add(WC_STATICW, L"", label);
-    autostart_ = add(WC_BUTTONW, L"Start with Windows", toggle, kStartWithWindows);
+    autostart_ = add(WC_BUTTONW, L"Run on startup", toggle, kStartWithWindows);
 
     videos_heading_ = add(WC_STATICW, L"Videos", label);
     list_ = add(WC_LISTVIEWW, L"",
@@ -333,13 +333,10 @@ void SettingsWindow::create_controls() {
     loop_start_ = add(WC_EDITW, L"", field, kLoopStart, WS_EX_CLIENTEDGE);
     loop_end_label_ = add(WC_STATICW, L"Loop end", label);
     loop_end_ = add(WC_EDITW, L"", field, kLoopEnd, WS_EX_CLIENTEDGE);
-    whole_video_ = add(WC_BUTTONW, L"Whole video", BS_PUSHBUTTON | WS_TABSTOP, kWholeVideo);
+    reset_loop_ = add(WC_BUTTONW, L"Reset", BS_PUSHBUTTON | WS_TABSTOP, kResetLoop);
     compatible_ = add(WC_BUTTONW, L"Compatible decoding (if this video shows glitches)", toggle, kCompatible);
     preview_ = add(WC_BUTTONW, L"Preview", BS_PUSHBUTTON | WS_TABSTOP, kPreview);
     only_ = add(WC_BUTTONW, L"Play only this video (no rotation)", toggle, kOnlyVideo);
-    loop_hint_ = add(WC_STATICW,
-                     L"Pick a video, then type its loop start and end in seconds (2, 4.5) or as 1:30.",
-                     label);
     status_ = add(WC_STATICW, L"", label);
     version_ = add(WC_STATICW, (L"Version " + std::wstring(version())).c_str(), label);
     apply_ = add(WC_BUTTONW, L"Apply", BS_PUSHBUTTON | WS_TABSTOP, kApply);
@@ -412,16 +409,15 @@ void SettingsWindow::layout() {
     place(loop_start_, m + 72, 492, 80, row);
     place(loop_end_label_, m + 170, 492, 62, row);
     place(loop_end_, m + 234, 492, 80, row);
-    place(whole_video_, right - 110, 491, 110, 28);
+    place(reset_loop_, right - 110, 491, 110, 28);
     place(compatible_, m, 524, 360, row);
     place(preview_, right - 110, 523, 110, 28);
     place(only_, m, 556, 360, row);
-    place(loop_hint_, m, 588, right - m, 22);
 
-    place(status_, m, 618, right - m, 22);
-    place(version_, m, 661, 160, 22);
-    place(apply_, right - 96 - 10 - 96, 656, 96, 30);
-    place(close_, right - 96, 656, 96, 30);
+    place(status_, m, 590, right - m, 22);
+    place(version_, m, 633, 160, 22);
+    place(apply_, right - 96 - 10 - 96, 628, 96, 30);
+    place(close_, right - 96, 628, 96, 30);
 
     // Columns: the loop columns fixed, the name takes what is left (minus a scrollbar).
     RECT list{};
@@ -457,7 +453,7 @@ void SettingsWindow::apply_theme() {
     // Theme classes with a "DarkMode_" prefix are the dark versions of the standard ones,
     // the same ones File Explorer uses. nullptr = back to the control's normal theme.
     const wchar_t* button_theme = dark_ ? L"DarkMode_Explorer" : nullptr;
-    for (HWND button : {browse_, whole_video_, preview_, apply_, close_}) {
+    for (HWND button : {browse_, reset_loop_, preview_, apply_, close_}) {
         ::SetWindowTheme(button, button_theme, nullptr);
     }
     for (HWND edit : {folder_, interval_, loop_start_, loop_end_}) {
@@ -560,7 +556,7 @@ void SettingsWindow::show_selected_loop() {
     const bool any = row >= 0;
     ::SetWindowTextW(loop_start_, any ? rows_[row].start.c_str() : L"");
     ::SetWindowTextW(loop_end_, any ? rows_[row].end.c_str() : L"");
-    for (HWND control : {loop_start_, loop_end_, whole_video_, compatible_, preview_, only_}) {
+    for (HWND control : {loop_start_, loop_end_, reset_loop_, compatible_, preview_, only_}) {
         ::EnableWindow(control, any);
     }
     ::InvalidateRect(compatible_, nullptr, FALSE);
@@ -600,7 +596,7 @@ bool SettingsWindow::toggle_on(int id) const {
 
 void SettingsWindow::changed(const std::wstring& status) {
     update_apply_button();
-    set_status(settings_ == applied_ ? std::wstring() : status + L" Click Apply to use it.", false);
+    set_status(settings_ == applied_ ? std::wstring() : status, false);
 }
 
 bool SettingsWindow::apply() {
@@ -667,7 +663,7 @@ void SettingsWindow::on_command(int id, int code) {
                 update_apply_button();
             }
             break;
-        case kWholeVideo:
+        case kResetLoop:
             clear_loop();
             break;
         case kPreview:
@@ -792,7 +788,7 @@ bool SettingsWindow::commit_loop() {
     ListView_SetItemText(list_, row, 1, rows_[row].start.data());
     ListView_SetItemText(list_, row, 2, rows_[row].end.data());
     changed(fields.loop->start || fields.loop->end ? L"New loop for " + rows_[row].name + L"."
-                                                    : rows_[row].name + L" loops as a whole.");
+                                                    : L"Loop reset for " + rows_[row].name + L".");
     return true;
 }
 
@@ -1011,7 +1007,7 @@ void SettingsWindow::volume_moved() {
         if (on_audio_) {
             on_audio_(settings_.mute, settings_.volume);  // hear it now
         }
-        changed(L"Volume " + std::to_wstring(volume) + L". Click Apply to keep it.");
+        changed(L"Volume " + std::to_wstring(volume) + L".");
     }
 }
 
@@ -1042,7 +1038,7 @@ LRESULT SettingsWindow::on_message(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lp
             COLORREF color = palette_.text;
             if (control == status_) {
                 color = status_error_ ? palette_.error : palette_.secondary;
-            } else if (control == interval_hint_ || control == loop_hint_ || control == version_) {
+            } else if (control == interval_hint_ || control == version_) {
                 color = palette_.secondary;
             }
             ::SetTextColor(dc, color);

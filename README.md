@@ -24,7 +24,7 @@ Get the zip from the [latest release](https://github.com/Niranjen99/WallFlow/rel
 |---|---|
 | ![Settings window, dark](docs/settings-dark.png) | ![Settings window, light](docs/settings-light.png) |
 
-Pick a folder, set how many seconds each video plays (on time, or at the end of a loop), shuffle, mute or volume, and start with Windows. Pick a video in the list to give it its own loop: type its start and end in seconds (`2`, `4.5`) or as `1:30`. Nothing changes until you click **Apply** (or press Enter); a typo is shown in red and nothing is applied. Closing with changes not applied asks whether to apply them. Hover over the loop fields for a note on memory: a loop of 4 seconds or less keeps a second video player loaded all the time.
+Pick a folder, set how many seconds each video plays (on time, or at the end of a loop), shuffle, mute or volume, and run on startup. Pick a video in the list to give it its own loop: type its start and end in seconds (`2`, `4.5`) or as `1:30` (hover over the fields to see this); **Reset** clears them, so the whole video loops again. Nothing changes until you click **Apply** (or press Enter); a typo is shown in red and nothing is applied. Closing with changes not applied asks whether to apply them. The same hover note explains memory: a loop of 4 seconds or less keeps a second video player loaded all the time.
 
 Volume and mute are heard as soon as you change them (closing without Apply puts the old sound back). A click on the volume track jumps straight to that point.
 
