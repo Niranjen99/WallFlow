@@ -66,6 +66,9 @@ private:
     // rotation, until end_preview() (Apply, or the window closes) brings back what was playing.
     void preview(const VideoSource& video);
     void end_preview();
+    // Tray "Next wallpaper": whether it can do anything now, and doing it.
+    [[nodiscard]] bool can_skip() const;
+    void next_wallpaper();
     // The video to play alone (settings "only_video"), if it is set and in the folder.
     [[nodiscard]] std::optional<std::filesystem::path> only_video() const;
     // Tells the engine what comes next: nothing (only one video) or the folder's playlist.

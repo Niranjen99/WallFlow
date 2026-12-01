@@ -20,11 +20,12 @@ public:
     bool show();
 
     // Shows the right-click menu at the mouse position and returns the chosen command id,
-    // or 0 if the menu was dismissed.
-    UINT show_menu();
+    // or 0 if the menu was dismissed. `can_skip`: "Next wallpaper" is enabled (else greyed).
+    UINT show_menu(bool can_skip);
 
     static constexpr UINT kQuit = 1;
     static constexpr UINT kOpenSettings = 3;
+    static constexpr UINT kNextWallpaper = 4;
 
 private:
     NOTIFYICONDATAW data_{};

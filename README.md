@@ -15,7 +15,7 @@ A lightweight live wallpaper app for Windows: it plays videos behind the desktop
 Get the zip from the [latest release](https://github.com/Niranjen99/WallFlow/releases/latest), unzip it anywhere and run `wallflow.exe`. Nothing is installed.
 
 - Needs Windows 10 or 11, 64-bit, and a graphics driver (any current NVIDIA, AMD or Intel driver; libmpv needs the `vulkan-1.dll` those drivers install).
-- WallFlow lives in the system tray. Click its icon to open the settings. Right-click it for **Settings...** and **Quit WallFlow**, which gives you your normal wallpaper back.
+- WallFlow lives in the system tray. Click its icon to open the settings. Right-click it for **Next wallpaper** (skip to the next video of the folder now), **Settings...** and **Quit WallFlow**, which gives you your normal wallpaper back.
 - The settings window and the tray menu follow the Windows light or dark app theme, and switch live when you change it.
 
 ## Settings
@@ -163,6 +163,8 @@ Two details made it reliable:
 Folder rotation uses the same swap, with the next video in the waiting player.
 
 **Switching on time.** By default a video is switched when its time is up, even in the middle of a loop: 2 seconds before, the next video is loaded into the waiting player, and a timer swaps it in on time. Whichever comes first, the loop end or the switch, decides what is preloaded, so memory use stays the same: at most two players, the second one only for those 2 seconds. Two exceptions: a switch due less than 1 second after a loop end happens at that loop end (otherwise the loop would restart and the next video would cut in a moment later), and loops of 4 seconds or less switch at a loop end (both of their players stay loaded, and a third would cost another decoder). With **Wait for the loop to end before switching** on, every switch happens at a loop end, so a video can play longer than its time. Measured with an interval of 10 s on 4K videos: on time, every switch came 10.0 s after the last (within 0.03 s, or up to 1 s early at a loop end); waiting for the loop end, they came after 11 to 19 s.
+
+**Next wallpaper (tray menu).** Skipping uses the same seamless swap: the next video of the playlist loads into the waiting player and is swapped in as soon as its first frame is ready (0.05 to 0.26 s after the click, 4K videos). If the next video is already preloaded for a coming switch, that one is used, so the playlist does not jump over a video. The interval starts again for the new video. The item is greyed out when there is nothing to skip to: one video in the folder, **Play only this video**, or a preview.
 
 **The waiting player is only loaded when it is needed.** A loaded 4K player holds a pool of decoded frames, so two loaded players double the memory. Instead, a timer loads the waiting player 2 seconds before the loop end, and after the swap the old player unloads and frees its decoder. Because paused time does not count towards the rotation interval, it is already certain 2 seconds early whether the end restarts the loop or switches to the next video, so the right one is loaded. The timer is stopped while paused and re-armed on resume with the real time left. Loops of 4 seconds or less keep both players loaded: there is no time to unload in between.
 

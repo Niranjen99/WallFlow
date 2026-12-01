@@ -52,4 +52,8 @@ bool Rotation::keep_waiting_loaded(double loop_length) {
     return loop_length <= 2 * kPreloadLead;
 }
 
+bool Rotation::can_skip(bool rotating, std::size_t videos_in_folder) {
+    return rotating && videos_in_folder >= 2;
+}
+
 }  // namespace wallflow

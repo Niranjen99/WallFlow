@@ -195,6 +195,32 @@ void VideoEngine::switch_now(const VideoSource& video) {
     log(L"switching now to " + name_of(video));
 }
 
+bool VideoEngine::skip() {
+    if (!playing_ || gave_up_ || !next_ || !shown().video) {
+        return false;
+    }
+    if (waiting_is_switch_ && waiting().video) {
+        // The next video is already in the waiting player: switch to it now instead of at its
+        // planned moment. A click during a switch that is already under way lands here too.
+        ::KillTimer(controller_, preload_timer_);
+        timer_armed_ = false;
+        timer_is_switch_ = false;
+        mid_loop_switch_ = false;
+        switch_now_ = true;
+        log(L"next wallpaper: " + name_of(*waiting().video));
+        if (waiting().player->ready()) {
+            swap();
+        }
+        return true;
+    }
+    const std::optional<VideoSource> next = next_();
+    if (!next || *next == *shown().video) {
+        return false;
+    }
+    switch_now(*next);
+    return true;
+}
+
 std::optional<VideoSource> VideoEngine::current() const {
     return slots_[shown_].video;
 }

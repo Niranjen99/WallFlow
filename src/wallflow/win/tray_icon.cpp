@@ -46,11 +46,13 @@ bool TrayIcon::show() {
     return shown_;
 }
 
-UINT TrayIcon::show_menu() {
+UINT TrayIcon::show_menu(bool can_skip) {
     UniqueMenu menu(::CreatePopupMenu(), &::DestroyMenu);
     if (!menu) {
         return 0;
     }
+    ::AppendMenuW(menu.get(), MF_STRING | (can_skip ? MF_ENABLED : MF_GRAYED), kNextWallpaper,
+                  L"Next wallpaper");
     ::AppendMenuW(menu.get(), MF_STRING, kOpenSettings, L"Settings...");
     ::SetMenuDefaultItem(menu.get(), kOpenSettings, FALSE);  // bold: what a left click does
     ::AppendMenuW(menu.get(), MF_SEPARATOR, 0, nullptr);

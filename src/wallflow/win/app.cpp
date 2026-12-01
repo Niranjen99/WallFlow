@@ -9,6 +9,7 @@
 #include <string>
 
 #include "wallflow/coverage.hpp"
+#include "wallflow/rotation.hpp"
 #include "wallflow/win/autostart.hpp"
 #include "wallflow/win/desktop.hpp"
 #include "wallflow/win/log.hpp"
@@ -436,6 +437,19 @@ void App::preview(const VideoSource& video) {
     engine_->switch_now(video);
 }
 
+bool App::can_skip() const {
+    const bool rotating = engine_ && engine_playing_ && start_.video.empty() && !previewing_ &&
+                          !only_active_ && playlist_;
+    return Rotation::can_skip(rotating, playlist_ ? playlist_->size() : 0);
+}
+
+void App::next_wallpaper() {
+    // Checked again: the folder may have changed while the menu was open.
+    if (can_skip() && !engine_->skip()) {
+        log(L"next wallpaper: nothing to switch to");
+    }
+}
+
 void App::settings_window_closed() {
     end_preview();
     if (engine_) {
@@ -561,7 +575,10 @@ LRESULT App::on_message(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) {
             if (LOWORD(lparam) == WM_LBUTTONUP) {
                 open_settings_window();
             } else if (LOWORD(lparam) == WM_RBUTTONUP) {
-                switch (tray_->show_menu()) {
+                switch (tray_->show_menu(can_skip())) {
+                    case TrayIcon::kNextWallpaper:
+                        next_wallpaper();
+                        break;
                     case TrayIcon::kOpenSettings:
                         open_settings_window();
                         break;

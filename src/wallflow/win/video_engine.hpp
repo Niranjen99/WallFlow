@@ -84,6 +84,11 @@ public:
     // what should play (another folder, a new loop range for the video on screen).
     void switch_now(const VideoSource& video);
 
+    // "Next wallpaper": switches to the next video of the rotation now. If the next video is
+    // already loaded (or loading) for a coming switch, that one is used, so the playlist does
+    // not skip a video. false if there is nothing to switch to.
+    bool skip();
+
     // Something changed that may help after too many failed loads (videos added to or
     // deleted from the folder): try again. Does nothing if loading has not stopped.
     void retry();

@@ -136,3 +136,11 @@ TEST(Rotation, OnTimeSwitchJustAfterALoopEndMovesToThatLoopEnd) {
     rotation.set_wait_for_loop_end(true);
     EXPECT_FALSE(rotation.switch_at_loop_end(8.0, 1.98));  // waiting mode: never early
 }
+
+TEST(Rotation, CanSkipNeedsRotationAndAnotherVideo) {
+    EXPECT_TRUE(Rotation::can_skip(true, 2));
+    EXPECT_TRUE(Rotation::can_skip(true, 50));
+    EXPECT_FALSE(Rotation::can_skip(true, 1));   // only one video: nothing to switch to
+    EXPECT_FALSE(Rotation::can_skip(true, 0));
+    EXPECT_FALSE(Rotation::can_skip(false, 5));  // preview, "play only this video", one file
+}

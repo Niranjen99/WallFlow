@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstddef>
 #include <optional>
 
 namespace wallflow {
@@ -69,6 +70,10 @@ public:
     // Loops this short (or shorter) keep the waiting player loaded all the time: there would
     // be no time to unload and load it again between two loop ends.
     [[nodiscard]] static bool keep_waiting_loaded(double loop_length);
+
+    // Whether "Next wallpaper" (tray menu) can do anything: the folder rotates (no preview,
+    // no "play only this video", no single video from the command line) and has another video.
+    [[nodiscard]] static bool can_skip(bool rotating, std::size_t videos_in_folder);
 
 private:
     std::optional<double> interval_;
