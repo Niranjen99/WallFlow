@@ -27,6 +27,14 @@ struct IntervalField {
 };
 IntervalField read_interval(std::wstring_view text);
 
+// What the time fields accept as typed or pasted: digits and ':' (minutes:seconds), and '.' too
+// when `decimals` (the loop fields: 4.5). The duration field takes whole seconds only.
+bool time_char_allowed(wchar_t c, bool decimals);
+// What a paste puts into a time field: `text` without surrounding spaces, or nothing (the paste
+// is refused) if it has a character the field does not accept. Refused rather than filtered:
+// dropping the '.' from "4.5" would paste 45.
+std::optional<std::wstring> pasted_time_text(std::wstring_view text, bool decimals);
+
 // The loop start and end fields of one video. An empty field means "not set" (start of the
 // video / end of the video); both empty means the whole video loops.
 struct LoopFields {

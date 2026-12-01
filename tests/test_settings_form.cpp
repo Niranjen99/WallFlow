@@ -103,3 +103,26 @@ TEST(SettingsForm, OnlyVideoRowIgnoresCase) {
     EXPECT_EQ(wallflow::options_text({L"a", L"", L"", true, false}), L"Compatible");
     EXPECT_EQ(wallflow::options_text({L"a", L"", L"", false, true}), L"Only this");
 }
+
+TEST(SettingsForm, TimeFieldsTakeDigitsAndColon) {
+    using wallflow::time_char_allowed;
+    for (const wchar_t c : std::wstring(L"0123456789:")) {
+        EXPECT_TRUE(time_char_allowed(c, false));
+        EXPECT_TRUE(time_char_allowed(c, true));
+    }
+    EXPECT_FALSE(time_char_allowed(L'.', false));  // the duration: whole seconds
+    EXPECT_TRUE(time_char_allowed(L'.', true));    // loop fields: 4.5
+    for (const wchar_t c : std::wstring(L"a -+,e")) {
+        EXPECT_FALSE(time_char_allowed(c, true));
+    }
+}
+
+TEST(SettingsForm, PasteTakesATimeOrNothing) {
+    using wallflow::pasted_time_text;
+    EXPECT_EQ(pasted_time_text(L" 5:00 \r\n", false), L"5:00");  // copied with a line end
+    EXPECT_EQ(pasted_time_text(L"4.5", true), L"4.5");
+    EXPECT_FALSE(pasted_time_text(L"4.5", false));  // not 45
+    EXPECT_FALSE(pasted_time_text(L"5 min", false));
+    EXPECT_FALSE(pasted_time_text(L"-3", true));
+    EXPECT_EQ(pasted_time_text(L"", true), L"");
+}

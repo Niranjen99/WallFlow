@@ -10,6 +10,7 @@
 #include <filesystem>
 #include <optional>
 #include <string>
+#include <utility>
 
 // GDI+ uses unqualified min/max, which NOMINMAX removes from <windows.h>: give it std's.
 namespace Gdiplus {
@@ -66,6 +67,12 @@ enum ControlId : int {
 constexpr int kWidth = 520;
 constexpr int kHeight = 672;
 constexpr int kMargin = 20;
+// A switch (draw_toggle, fit_toggle), at 96 DPI: pill offset and width, gap before the text,
+// and the space the focus rectangle needs around the text (half on each side).
+constexpr int kPillLeft = 1;
+constexpr int kPillWidth = 40;
+constexpr int kPillGap = 10;
+constexpr int kFocusPad = 6;
 
 // Windows 11 style colours. The accent is the logo's violet, so the window matches the icon.
 constexpr COLORREF kLightBackground = RGB(243, 243, 243);
@@ -78,9 +85,13 @@ constexpr wchar_t kLoopTooltip[] =
     L"2 seconds of each loop.";
 
 constexpr wchar_t kCompatibleTooltip[] =
-    L"Decodes this video with Vulkan instead of DirectX. Turn it on if this video shows blocks "
-    L"of wrong colours: some GPU drivers decode some videos wrongly through DirectX. Costs a "
-    L"little more (measured with a 4K video on an RTX 3070: about +1.5% CPU, +250 MB).";
+    L"Turn on if this video shows glitches (blocks of wrong colours): some GPU drivers decode "
+    L"some videos wrongly through DirectX. Decodes it with Vulkan instead, which costs a little "
+    L"more (measured with a 4K video on an RTX 3070: about +1.5% CPU, +250 MB).";
+constexpr wchar_t kOnlyTooltip[] = L"No rotation: this video loops until you turn this off.";
+// Ids of the tooltip tools that cover a switch by its rectangle (see create_controls).
+constexpr UINT_PTR kCompatibleTip = 1;
+constexpr UINT_PTR kOnlyTip = 2;
 
 // The standard Windows folder picker. COM: CoCreateInstance makes the dialog object;
 // ComPtr calls Release() on each interface when it goes out of scope, like a unique_ptr for
@@ -300,9 +311,9 @@ void SettingsWindow::create_controls() {
     folder_heading_ = add(WC_STATICW, L"Videos folder", label);
     folder_ = add(WC_EDITW, L"", field | ES_READONLY, kFolder, WS_EX_CLIENTEDGE);
     browse_ = add(WC_BUTTONW, L"Browse...", BS_PUSHBUTTON | WS_TABSTOP, kBrowse);
-    interval_label_ = add(WC_STATICW, L"Play each video for", label);
+    interval_label_ = add(WC_STATICW, L"Duration", label);
     interval_ = add(WC_EDITW, L"", field, kInterval, WS_EX_CLIENTEDGE);
-    interval_hint_ = add(WC_STATICW, L"seconds (at least 10)", label);
+    interval_hint_ = add(WC_STATICW, L"seconds", label);
     wait_loop_ = add(WC_BUTTONW, L"Wait for the loop to end before switching", toggle, kWaitForLoopEnd);
     shuffle_ = add(WC_BUTTONW, L"Shuffle", toggle, kShuffle);
     mute_ = add(WC_BUTTONW, L"Mute", toggle, kMute);
@@ -328,15 +339,20 @@ void SettingsWindow::create_controls() {
     // "subclass" lets us see them (to colour the header text in dark mode).
     ::SetWindowSubclass(list_, &SettingsWindow::list_proc, 1, reinterpret_cast<DWORD_PTR>(this));
     ::SetWindowSubclass(volume_, &SettingsWindow::slider_proc, 1, reinterpret_cast<DWORD_PTR>(this));
+    // Time fields take only digits and ':' (and '.' in the loop fields): data = decimals.
+    ::SetWindowSubclass(interval_, &SettingsWindow::time_field_proc, 1, FALSE);
 
     loop_start_label_ = add(WC_STATICW, L"Loop start", label);
     loop_start_ = add(WC_EDITW, L"", field, kLoopStart, WS_EX_CLIENTEDGE);
     loop_end_label_ = add(WC_STATICW, L"Loop end", label);
     loop_end_ = add(WC_EDITW, L"", field, kLoopEnd, WS_EX_CLIENTEDGE);
+    for (HWND edit : {loop_start_, loop_end_}) {
+        ::SetWindowSubclass(edit, &SettingsWindow::time_field_proc, 1, TRUE);
+    }
     reset_loop_ = add(WC_BUTTONW, L"Reset", BS_PUSHBUTTON | WS_TABSTOP, kResetLoop);
-    compatible_ = add(WC_BUTTONW, L"Compatible decoding (if this video shows glitches)", toggle, kCompatible);
+    compatible_ = add(WC_BUTTONW, L"Compatible decoding", toggle, kCompatible);
     preview_ = add(WC_BUTTONW, L"Preview", BS_PUSHBUTTON | WS_TABSTOP, kPreview);
-    only_ = add(WC_BUTTONW, L"Play only this video (no rotation)", toggle, kOnlyVideo);
+    only_ = add(WC_BUTTONW, L"Play only this video", toggle, kOnlyVideo);
     status_ = add(WC_STATICW, L"", label);
     version_ = add(WC_STATICW, (L"Version " + std::wstring(version())).c_str(), label);
     apply_ = add(WC_BUTTONW, L"Apply", BS_PUSHBUTTON | WS_TABSTOP, kApply);
@@ -363,19 +379,46 @@ void SettingsWindow::create_controls() {
         info.lpszText = const_cast<wchar_t*>(kLoopTooltip);
         ::SendMessageW(tooltip_, TTM_ADDTOOLW, 0, reinterpret_cast<LPARAM>(&info));
     }
-    {
+    // The two per-video switches are disabled until a video is picked, and a disabled control
+    // gets no mouse messages: they go to the window under it, ours. So each switch gets two
+    // tools: the control itself (while enabled) and its rectangle on our window (while
+    // disabled; the rectangle is set in layout()).
+    const std::pair<HWND, const wchar_t*> switch_tips[] = {{compatible_, kCompatibleTooltip},
+                                                           {only_, kOnlyTooltip}};
+    for (const auto& [control, text] : switch_tips) {
         TOOLINFOW info{};
         info.cbSize = sizeof info;
         info.uFlags = TTF_IDISHWND | TTF_SUBCLASS;
         info.hwnd = hwnd_;
-        info.uId = reinterpret_cast<UINT_PTR>(compatible_);
-        info.lpszText = const_cast<wchar_t*>(kCompatibleTooltip);
+        info.uId = reinterpret_cast<UINT_PTR>(control);
+        info.lpszText = const_cast<wchar_t*>(text);
+        ::SendMessageW(tooltip_, TTM_ADDTOOLW, 0, reinterpret_cast<LPARAM>(&info));
+        info.uFlags = TTF_SUBCLASS;
+        info.uId = control == compatible_ ? kCompatibleTip : kOnlyTip;
         ::SendMessageW(tooltip_, TTM_ADDTOOLW, 0, reinterpret_cast<LPARAM>(&info));
     }
     // Labels only get mouse messages (and so tooltips) with SS_NOTIFY.
     for (HWND tool : {loop_start_label_, loop_end_label_}) {
         ::SetWindowLongPtrW(tool, GWL_STYLE, ::GetWindowLongPtrW(tool, GWL_STYLE) | SS_NOTIFY);
     }
+}
+
+void SettingsWindow::fit_toggle(HWND toggle) {
+    // A switch is as wide as what draw_toggle paints: the pill, the gap, the text, and room for
+    // the focus rectangle. Wider, and clicks far to the right of the text would flip it.
+    const std::wstring text = text_of(toggle);
+    HDC dc = ::GetDC(toggle);
+    HGDIOBJ old_font = ::SelectObject(dc, font_.get());
+    SIZE size{};
+    ::GetTextExtentPoint32W(dc, text.c_str(), static_cast<int>(text.size()), &size);
+    ::SelectObject(dc, old_font);
+    ::ReleaseDC(toggle, dc);
+
+    RECT rect{};
+    ::GetWindowRect(toggle, &rect);
+    ::MapWindowPoints(nullptr, hwnd_, reinterpret_cast<POINT*>(&rect), 2);
+    const int width = scale(kPillLeft + kPillWidth + kPillGap + kFocusPad) + size.cx;
+    ::MoveWindow(toggle, rect.left, rect.top, width, rect.bottom - rect.top, FALSE);
 }
 
 void SettingsWindow::layout() {
@@ -392,9 +435,9 @@ void SettingsWindow::layout() {
     place(folder_, m, 42, 372, row);
     place(browse_, right - 96, 41, 96, 28);
 
-    place(interval_label_, m, 84, 132, row);
-    place(interval_, m + 136, 84, 70, row);
-    place(interval_hint_, m + 216, 84, 260, row);
+    place(interval_label_, m, 84, 64, row);
+    place(interval_, m + 68, 84, 70, row);
+    place(interval_hint_, m + 148, 84, 200, row);
     place(wait_loop_, m, 118, 420, row);
     place(shuffle_, m, 150, 420, row);
     place(mute_, m, 182, 110, row);
@@ -418,6 +461,20 @@ void SettingsWindow::layout() {
     place(version_, m, 633, 160, 22);
     place(apply_, right - 96 - 10 - 96, 628, 96, 30);
     place(close_, right - 96, 628, 96, 30);
+
+    for (HWND toggle : {wait_loop_, shuffle_, mute_, autostart_, compatible_, only_}) {
+        fit_toggle(toggle);
+    }
+    for (const auto& [control, id] : {std::pair{compatible_, kCompatibleTip}, std::pair{only_, kOnlyTip}}) {
+        TOOLINFOW info{};
+        info.cbSize = sizeof info;
+        info.hwnd = hwnd_;
+        info.uId = id;
+        ::GetWindowRect(control, &info.rect);
+        // Screen coordinates -> our client coordinates (2 points: the rectangle's corners).
+        ::MapWindowPoints(nullptr, hwnd_, reinterpret_cast<POINT*>(&info.rect), 2);
+        ::SendMessageW(tooltip_, TTM_NEWTOOLRECTW, 0, reinterpret_cast<LPARAM>(&info));
+    }
 
     // Columns: the loop columns fixed, the name takes what is left (minus a scrollbar).
     RECT list{};
@@ -845,9 +902,9 @@ void SettingsWindow::draw_toggle(const DRAWITEMSTRUCT& item) {
     const bool on = toggle_on(static_cast<int>(item.CtlID));
     const bool disabled = (item.itemState & ODS_DISABLED) != 0;
     const int height = scale(20);
-    const int width = scale(40);
+    const int width = scale(kPillWidth);
     const int top = area.top + (area.bottom - area.top - height) / 2;
-    const RECT pill{area.left + scale(1), top, area.left + scale(1) + width, top + height};
+    const RECT pill{area.left + scale(kPillLeft), top, area.left + scale(kPillLeft) + width, top + height};
 
     const COLORREF accent = disabled ? palette_.track : palette_.accent;
     const COLORREF line = disabled ? palette_.track : palette_.secondary;
@@ -879,7 +936,7 @@ void SettingsWindow::draw_toggle(const DRAWITEMSTRUCT& item) {
     }  // the Graphics object is done with the DC before GDI draws the text
 
     const std::wstring text = text_of(item.hwndItem);
-    RECT text_area{pill.right + scale(10), area.top, area.right, area.bottom};
+    RECT text_area{pill.right + scale(kPillGap), area.top, area.right, area.bottom};
     HGDIOBJ old_font = ::SelectObject(dc, font_.get());
     ::SetBkMode(dc, TRANSPARENT);
     ::SetTextColor(dc, disabled ? palette_.secondary : palette_.text);
@@ -889,7 +946,7 @@ void SettingsWindow::draw_toggle(const DRAWITEMSTRUCT& item) {
         ::DrawTextW(dc, text.c_str(), -1, &focus, DT_SINGLELINE | DT_CALCRECT | DT_NOPREFIX);
         focus.top = area.top + scale(2);
         focus.bottom = area.bottom - scale(2);
-        ::InflateRect(&focus, scale(3), 0);
+        ::InflateRect(&focus, scale(kFocusPad / 2), 0);
         ::DrawFocusRect(dc, &focus);
     }
     ::SelectObject(dc, old_font);
@@ -961,6 +1018,40 @@ LRESULT CALLBACK SettingsWindow::list_proc(HWND hwnd, UINT msg, WPARAM wparam, L
         }
     } else if (msg == WM_NCDESTROY) {
         ::RemoveWindowSubclass(hwnd, &SettingsWindow::list_proc, 1);
+    }
+    return ::DefSubclassProc(hwnd, msg, wparam, lparam);
+}
+
+LRESULT CALLBACK SettingsWindow::time_field_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam,
+                                                 UINT_PTR, DWORD_PTR decimals) {
+    if (msg == WM_CHAR) {
+        const auto c = static_cast<wchar_t>(wparam);
+        // Below 32 are keys like Backspace and Ctrl+A/C/V/X: let the edit control have them.
+        if (c >= 32 && !time_char_allowed(c, decimals != FALSE)) {
+            ::MessageBeep(MB_OK);
+            return 0;  // swallowed: the character never reaches the field
+        }
+    } else if (msg == WM_PASTE) {
+        // A paste skips WM_CHAR: check the clipboard text ourselves.
+        std::optional<std::wstring> text;
+        if (::OpenClipboard(hwnd)) {
+            if (HANDLE data = ::GetClipboardData(CF_UNICODETEXT)) {
+                if (const auto* chars = static_cast<const wchar_t*>(::GlobalLock(data))) {
+                    text = pasted_time_text(chars, decimals != FALSE);
+                    ::GlobalUnlock(data);
+                }
+            }
+            ::CloseClipboard();
+        }
+        if (text) {
+            // TRUE: the paste can be undone (Ctrl+Z), like a normal one.
+            ::SendMessageW(hwnd, EM_REPLACESEL, TRUE, reinterpret_cast<LPARAM>(text->c_str()));
+        } else {
+            ::MessageBeep(MB_OK);
+        }
+        return 0;
+    } else if (msg == WM_NCDESTROY) {
+        ::RemoveWindowSubclass(hwnd, &SettingsWindow::time_field_proc, 1);
     }
     return ::DefSubclassProc(hwnd, msg, wparam, lparam);
 }

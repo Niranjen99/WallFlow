@@ -74,6 +74,20 @@ IntervalField read_interval(std::wstring_view text) {
     return {seconds, {}};
 }
 
+bool time_char_allowed(wchar_t c, bool decimals) {
+    return (c >= L'0' && c <= L'9') || c == L':' || (decimals && c == L'.');
+}
+
+std::optional<std::wstring> pasted_time_text(std::wstring_view text, bool decimals) {
+    text = trim(text);
+    for (const wchar_t c : text) {
+        if (!time_char_allowed(c, decimals)) {
+            return std::nullopt;
+        }
+    }
+    return std::wstring(text);
+}
+
 LoopFields read_loop(std::wstring_view start_text, std::wstring_view end_text) {
     start_text = trim(start_text);
     end_text = trim(end_text);

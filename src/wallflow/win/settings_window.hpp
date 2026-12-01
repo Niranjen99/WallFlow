@@ -71,6 +71,9 @@ private:
                                       UINT_PTR id, DWORD_PTR self);
     static LRESULT CALLBACK slider_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam,
                                         UINT_PTR id, DWORD_PTR self);
+    // The duration and loop fields: drops characters a time cannot contain (typed or pasted).
+    static LRESULT CALLBACK time_field_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam,
+                                            UINT_PTR id, DWORD_PTR decimals);
     // The slider moved (any way): show the number, repaint, play it at once.
     void volume_moved();
 
@@ -82,6 +85,8 @@ private:
     void create_controls();
     void create_fonts();
     void layout();
+    // Sizes a switch to what it shows (pill + text), so only that area is clickable.
+    void fit_toggle(HWND toggle);
     void apply_theme();
     void fill_from_settings();
     void fill_video_list();
