@@ -32,7 +32,7 @@ constexpr UINT kAttachRetryMs = 500;
 // 60 seconds: when WallFlow starts with Windows, Explorer may still be busy logging in.
 constexpr int kMaxAttachAttempts = 120;
 constexpr UINT_PTR kCoverageTimer = 2;
-constexpr UINT_PTR kPreloadTimer = 3;  // the engine's "load the next video now"
+// Timer 3 was the single engine's preload timer; each Screen now has its own (100, 101, ...).
 constexpr UINT_PTR kFolderTimer = 4;
 // Copying a video into the folder sends many change events. Rescan once, this long after the
 // last one.
@@ -106,8 +106,7 @@ App::App(HINSTANCE instance, CommandLine start) : instance_(instance), start_(st
     }
 
     update_monitors();
-    check_coverage();  // something may already be maximized when WallFlow starts
-    start_wallpaper();
+    start_wallpaper();  // also checks whether something is already maximized
 }
 
 void App::update_monitors() {
@@ -139,11 +138,63 @@ void App::update_monitors() {
     monitors_ = std::move(now);
 }
 
+std::vector<MonitorInfo> App::screen_monitors() const {
+    if (!monitors_.empty()) {
+        return monitors_;
+    }
+    // Windows listed no monitor (should not happen): fall back to the primary monitor's area,
+    // as before multi-monitor support.
+    MonitorInfo primary;
+    primary.device = L"primary";
+    primary.rect = primary_monitor();
+    primary.primary = true;
+    return {primary};
+}
+
+std::unique_ptr<App::Screen> App::make_screen(const MonitorInfo& monitor) {
+    auto screen = std::make_unique<Screen>();
+    screen->monitor = monitor;
+    screen->preload_timer = next_timer_id_++;
+    screen->engine =
+        std::make_unique<VideoEngine>(instance_, hwnd_, kPlayerMessage, screen->preload_timer);
+    return screen;
+}
+
+void App::relabel() {
+    for (std::size_t i = 0; i < screens_.size(); ++i) {
+        screens_[i]->engine->set_label(
+            screens_.size() > 1 ? L"monitor " + std::to_wstring(i + 1) + L": " : std::wstring());
+    }
+}
+
+std::wstring App::screen_name(const Screen& screen) const {
+    if (screens_.size() <= 1) {
+        return L"monitor";
+    }
+    for (std::size_t i = 0; i < screens_.size(); ++i) {
+        if (screens_[i].get() == &screen) {
+            return L"monitor " + std::to_wstring(i + 1);
+        }
+    }
+    return L"monitor";
+}
+
+bool App::any_playing() const {
+    return std::any_of(screens_.begin(), screens_.end(),
+                       [](const auto& screen) { return screen->playing; });
+}
+
+bool App::all_alive() const {
+    return !screens_.empty() && std::all_of(screens_.begin(), screens_.end(), [](const auto& s) {
+        return s->engine->alive();
+    });
+}
+
 App::~App() {
     // The controller window is a raw HWND, so it is destroyed by hand, after everything that
     // still uses it.
     settings_window_.reset();
-    engine_.reset();
+    screens_.clear();
     tray_.reset();
     if (hwnd_ != nullptr) {
         ::DestroyWindow(hwnd_);
@@ -170,22 +221,34 @@ int App::run() {
 void App::start_wallpaper() {
     ::KillTimer(hwnd_, kAttachTimer);
     // After an Explorer restart the old windows are usually already gone.
-    engine_.reset();
-    engine_ = std::make_unique<VideoEngine>(instance_, hwnd_, kPlayerMessage, kPreloadTimer);
-    engine_->set_audio(settings_.mute, settings_.volume);
-    engine_playing_ = false;
+    screens_.clear();
+    for (const MonitorInfo& monitor : screen_monitors()) {
+        screens_.push_back(make_screen(monitor));
+    }
+    relabel();
+    apply_audio(settings_.mute, settings_.volume);
+    check_coverage();  // something may already be maximized: then it starts paused
     attach_attempts_ = 0;
     try_attach();
 }
 
 void App::try_attach() {
     ++attach_attempts_;
-    if (const auto layout = engine_->attach()) {
+    std::optional<DesktopLayout> layout;
+    for (const auto& screen : screens_) {
+        layout = screen->engine->attach(screen->monitor.rect);
+        if (!layout) {
+            break;
+        }
+    }
+    if (layout) {
         ::KillTimer(hwnd_, kAttachTimer);
         log(std::wstring(L"attached behind the icons (") +
             (*layout == DesktopLayout::Modern ? L"modern" : L"classic") + L" layout), attempt " +
-            std::to_wstring(attach_attempts_));
-        start_player();
+            std::to_wstring(attach_attempts_) +
+            (screens_.size() > 1 ? L", " + std::to_wstring(screens_.size()) + L" monitors"
+                                 : std::wstring()));
+        start_players();
         return;
     }
     if (attach_attempts_ >= kMaxAttachAttempts) {
@@ -207,6 +270,10 @@ std::filesystem::path App::folder() const {
     return command_line_decides() ? start_.folder : settings_.folder;
 }
 
+double App::interval() const {
+    return command_line_decides() ? start_.interval : settings_.interval;
+}
+
 std::optional<std::filesystem::path> App::only_video() const {
     if (!start_.video.empty() || settings_.only_video.empty() || folder().empty()) {
         return std::nullopt;
@@ -220,16 +287,17 @@ std::optional<std::filesystem::path> App::only_video() const {
 }
 
 void App::apply_rotation() {
-    if (!engine_ || !start_.video.empty()) {
+    if (!start_.video.empty()) {
         return;  // a single video from the command line never rotates
     }
     only_active_ = only_video().has_value();
-    engine_->set_wait_for_loop_end(settings_.wait_for_loop_end);
-    if (only_active_) {
-        engine_->set_rotation(std::nullopt, {});  // loop the one video forever
-    } else {
-        const double interval = command_line_decides() ? start_.interval : settings_.interval;
-        engine_->set_rotation(interval, next_video_function());
+    for (const auto& screen : screens_) {
+        screen->engine->set_wait_for_loop_end(settings_.wait_for_loop_end);
+        if (only_active_) {
+            screen->engine->set_rotation(std::nullopt, {});  // loop the one video forever
+        } else {
+            screen->engine->set_rotation(interval(), next_video_function(screen.get()));
+        }
     }
 }
 
@@ -276,50 +344,115 @@ std::optional<VideoSource> App::open_folder() {
     return std::nullopt;
 }
 
-VideoEngine::NextVideo App::next_video_function() {
-    // The engine calls this when it is time for the next video. `this` outlives the engine
-    // (App owns it), it is only called on the UI thread, and it reads playlist_ at call time,
-    // so it keeps working when the playlist is rebuilt.
-    return [this]() -> std::optional<VideoSource> {
-        if (playlist_) {
-            if (const auto video = playlist_->next()) {
-                return source_for(*video);
+std::optional<VideoSource> App::pick_video(const Screen* screen,
+                                           std::vector<std::filesystem::path> avoid) {
+    if (!playlist_) {
+        return std::nullopt;
+    }
+    if (screen != nullptr) {
+        // What every monitor shows or is about to show, this one included (its own video is
+        // what it switches away from).
+        for (const auto& other : screens_) {
+            for (const auto& video : {other->engine->current(), other->engine->coming()}) {
+                if (video) {
+                    avoid.push_back(video->file);
+                }
             }
         }
-        return std::nullopt;
-    };
+    }
+    if (const auto video = playlist_->next_avoiding(avoid)) {
+        return source_for(*video);
+    }
+    if (screen != nullptr && screen->engine->current()) {
+        return std::nullopt;  // all videos are on screen: keep looping this one
+    }
+    // A monitor with nothing yet, and fewer videos than monitors: show one twice rather than
+    // leave the monitor empty.
+    if (const auto video = playlist_->next()) {
+        return source_for(*video);
+    }
+    return std::nullopt;
 }
 
-void App::start_player() {
-    if (engine_playing_) {
-        return;
-    }
+VideoEngine::NextVideo App::next_video_function(Screen* screen) {
+    // The engine calls this when it is time for the next video. `this` and `screen` outlive
+    // the engine (the Screen owns the engine, App owns the Screen), it is only called on the
+    // UI thread, and it reads playlist_ at call time, so it keeps working when the playlist is
+    // rebuilt.
+    return [this, screen]() { return pick_video(screen, {}); };
+}
+
+void App::start_players() {
     std::optional<VideoSource> first;
-    VideoEngine::NextVideo next;
-    if (!start_.video.empty()) {
-        first = source_for(start_.video);
-    } else {
-        first = open_folder();
+    if (start_.video.empty() && !any_playing()) {
+        first = open_folder();  // a new playlist
         only_active_ = only_video().has_value();
-        if (!only_active_) {
-            next = next_video_function();  // empty `next` = no rotation: loop the one video
+        if (!first) {
+            return;  // nothing to play: the normal wallpaper stays
         }
     }
-    if (!first) {
-        return;  // nothing to play: the normal wallpaper stays
+    std::vector<std::filesystem::path> taken;  // given to a monitor in this loop
+    for (const auto& screen : screens_) {
+        if (screen->playing) {
+            continue;
+        }
+        std::optional<VideoSource> video;
+        if (!start_.video.empty()) {
+            video = source_for(start_.video);
+        } else if (only_active_) {
+            if (const auto only = only_video()) {
+                video = source_for(*only);
+            }
+        } else if (first) {
+            video = std::exchange(first, std::nullopt);
+        } else {
+            video = pick_video(screen.get(), taken);
+        }
+        if (video) {
+            taken.push_back(video->file);
+            start_player(*screen, *video);
+        }
     }
-    const double interval = command_line_decides() ? start_.interval : settings_.interval;
+}
+
+void App::start_player(Screen& screen, const VideoSource& video) {
+    VideoEngine::NextVideo next;  // empty = no rotation: loop the one video
+    if (start_.video.empty() && !only_active_) {
+        next = next_video_function(&screen);
+    }
     try {
         // If it should be paused right now (e.g. Explorer restarted while a game runs), it
         // loads paused: the first frame is shown, nothing more is decoded.
-        paused_ = covered_ || locked_ || display_off_;
-        engine_->set_wait_for_loop_end(settings_.wait_for_loop_end);
-        engine_->play(*first, paused_, interval, std::move(next));
-        engine_playing_ = true;
+        screen.paused = screen.covered || locked_ || display_off_;
+        screen.engine->set_wait_for_loop_end(settings_.wait_for_loop_end);
+        screen.engine->play(video, screen.paused, interval(), std::move(next));
+        screen.playing = true;
     } catch (const std::exception& e) {
         // Keep the engine (its windows stay invisible): an Explorer restart tries again.
-        log(L"player failed: " + to_wide(e.what()));
+        log(screen_name(screen) + L": player failed: " + to_wide(e.what()));
     }
+}
+
+void App::restart_from_folder() {
+    const std::optional<VideoSource> first = open_folder();
+    if (!first) {
+        return;
+    }
+    apply_rotation();
+    std::vector<std::filesystem::path> taken;
+    for (const auto& screen : screens_) {
+        if (!screen->playing) {
+            continue;
+        }
+        // Not avoiding what the monitors show now: that is the old playlist.
+        const std::optional<VideoSource> video =
+            only_active_ || taken.empty() ? first : pick_video(nullptr, taken);
+        if (video) {
+            taken.push_back(video->file);
+            screen->engine->switch_now(*video);
+        }
+    }
+    start_players();  // a monitor that had nothing to play may have something now
 }
 
 void App::rescan_folder() {
@@ -333,24 +466,33 @@ void App::rescan_folder() {
     playlist_->set_videos(scan_folder(folder()));
     log(L"folder changed: " + std::to_wstring(before) + L" -> " +
         std::to_wstring(playlist_->size()) + L" videos");
-    // The folder was empty and now has videos: start. (Otherwise the engine picks the new
-    // list up by itself at the next switch.)
-    if (!engine_playing_ && engine_ && engine_->alive()) {
-        start_player();
+    // The folder was empty and now has videos: start. (Otherwise the engines pick the new
+    // list up by themselves at the next switch.)
+    if (!any_playing()) {
+        if (all_alive()) {
+            start_players();
+        }
         return;
     }
     // Loading may have stopped after failures (e.g. the last other video was deleted): a new
     // file in the folder may fix that.
-    if (engine_playing_ && engine_) {
-        engine_->retry();
-    }
-    // The "only" video was added to or deleted from the folder: play it, or rotate again.
-    if (engine_playing_ && !previewing_ && only_video().has_value() != only_active_) {
-        apply_rotation();
-        if (const auto only = only_video()) {
-            engine_->switch_now(*source_for(*only));
+    for (const auto& screen : screens_) {
+        if (screen->playing) {
+            screen->engine->retry();
         }
     }
+    // The "only" video was added to or deleted from the folder: play it, or rotate again.
+    if (!previewing_ && only_video().has_value() != only_active_) {
+        apply_rotation();
+        if (const auto only = only_video()) {
+            for (const auto& screen : screens_) {
+                if (screen->playing) {
+                    screen->engine->switch_now(*source_for(*only));
+                }
+            }
+        }
+    }
+    start_players();  // a monitor that had nothing to play (more monitors than videos)
 }
 
 void App::load_settings() {
@@ -387,40 +529,41 @@ void App::apply_settings(const Settings& changed) {
     if (settings_window_) {
         settings_window_->update(settings_);  // e.g. settings.json edited by hand
     }
-    if (command_line_decides() || !engine_) {
+    if (command_line_decides() || screens_.empty()) {
         return;  // the command line decides what plays
     }
 
     if (old.folder != changed.folder || old.shuffle != changed.shuffle ||
         old.only_video != changed.only_video) {
-        if (!engine_playing_) {
-            start_player();
-        } else if (const auto first = open_folder()) {
-            apply_rotation();
-            engine_->switch_now(*first);
+        if (!any_playing()) {
+            start_players();
+        } else {
+            restart_from_folder();
         }
         return;
     }
-    if (engine_playing_ && (old.interval != changed.interval ||
-                            old.wait_for_loop_end != changed.wait_for_loop_end)) {
+    if (any_playing() && (old.interval != changed.interval ||
+                          old.wait_for_loop_end != changed.wait_for_loop_end)) {
         apply_rotation();
     }
-    if (engine_playing_ &&
-        (old.loops != changed.loops || old.compatible_decoding != changed.compatible_decoding)) {
-        // A new loop range or decoder for the video on screen applies right away (seamlessly).
-        if (const auto now_playing = engine_->current()) {
-            const auto wanted = source_for(now_playing->file);
-            if (wanted && *wanted != *now_playing) {
-                engine_->switch_now(*wanted);
+    if (old.loops != changed.loops || old.compatible_decoding != changed.compatible_decoding) {
+        // A new loop range or decoder for a video on screen applies right away (seamlessly).
+        for (const auto& screen : screens_) {
+            if (!screen->playing) {
+                continue;
+            }
+            if (const auto now_playing = screen->engine->current()) {
+                const auto wanted = source_for(now_playing->file);
+                if (wanted && *wanted != *now_playing) {
+                    screen->engine->switch_now(*wanted);
+                }
             }
         }
     }
 }
 
 void App::apply_general_settings() {
-    if (engine_) {
-        engine_->set_audio(settings_.mute, settings_.volume);
-    }
+    apply_audio(settings_.mute, settings_.volume);
     // Registered with this exe's path every time, so moving WallFlow keeps autostart working.
     const std::wstring command = own_command_line();
     const auto registered = autostart_command(L"WallFlow");
@@ -434,6 +577,12 @@ void App::apply_general_settings() {
     }
 }
 
+void App::apply_audio(bool muted, int volume) {
+    for (const auto& screen : screens_) {
+        screen->engine->set_audio(muted || !screen->monitor.primary, volume);
+    }
+}
+
 void App::open_settings_window() {
     if (!settings_window_) {
         settings_window_ = std::make_unique<SettingsWindow>(
@@ -441,52 +590,66 @@ void App::open_settings_window() {
             [this](const std::filesystem::path& file, const LoopSetting& loop, bool compatible) {
                 preview({file, loop, compatible});
             },
-            [this](bool muted, int volume) {
-                if (engine_) {
-                    engine_->set_audio(muted, volume);
-                }
-            },
+            [this](bool muted, int volume) { apply_audio(muted, volume); },
             [this] { settings_window_closed(); });
     }
     settings_window_->show(settings_);
 }
 
 void App::preview(const VideoSource& video) {
-    if (!engine_ || !engine_->alive()) {
+    if (!all_alive()) {
         return;
     }
     log(L"preview: " + video.file.filename().wstring());
-    if (!engine_playing_) {
+    if (!any_playing()) {
         // Nothing was playing (no folder yet): play the preview alone. end_preview() rebuilds
         // the wallpaper, which then plays whatever the settings say (maybe nothing).
-        engine_->play(video, covered_ || locked_ || display_off_, std::nullopt, {});
-        engine_playing_ = true;
+        for (const auto& screen : screens_) {
+            screen->paused = screen->covered || locked_ || display_off_;
+            screen->engine->play(video, screen->paused, std::nullopt, {});
+            screen->playing = true;
+        }
         previewing_ = true;
         return;
     }
+    for (const auto& screen : screens_) {
+        if (!screen->playing) {
+            continue;
+        }
+        if (!previewing_) {
+            screen->before_preview = screen->engine->current();
+        }
+        screen->engine->set_rotation(std::nullopt, {});  // stay on the preview: no switching
+        screen->engine->switch_now(video);
+    }
     previewing_ = true;
-    engine_->set_rotation(std::nullopt, {});  // stay on the preview: no switching
-    engine_->switch_now(video);
 }
 
 bool App::can_skip() const {
-    const bool rotating = engine_ && engine_playing_ && start_.video.empty() && !previewing_ &&
-                          !only_active_ && playlist_;
+    const bool rotating =
+        any_playing() && start_.video.empty() && !previewing_ && !only_active_ && playlist_;
     return Rotation::can_skip(rotating, playlist_ ? playlist_->size() : 0);
 }
 
 void App::next_wallpaper() {
     // Checked again: the folder may have changed while the menu was open.
-    if (can_skip() && !engine_->skip()) {
+    if (!can_skip()) {
+        return;
+    }
+    bool any = false;
+    for (const auto& screen : screens_) {
+        if (screen->playing && screen->engine->skip()) {
+            any = true;
+        }
+    }
+    if (!any) {
         log(L"next wallpaper: nothing to switch to");
     }
 }
 
 void App::settings_window_closed() {
     end_preview();
-    if (engine_) {
-        engine_->set_audio(settings_.mute, settings_.volume);  // what is applied
-    }
+    apply_audio(settings_.mute, settings_.volume);  // what is applied
 }
 
 void App::end_preview() {
@@ -495,26 +658,33 @@ void App::end_preview() {
     }
     previewing_ = false;
     log(L"preview ended");
-    if (!engine_) {
-        return;
+    // What each monitor should play now: what it played before the preview (with the loop
+    // range and decoder as set now), the "only" video, or the command line's video.
+    std::vector<std::optional<VideoSource>> back;
+    bool any_back = false;
+    for (const auto& screen : screens_) {
+        std::optional<VideoSource> video;
+        if (!start_.video.empty()) {
+            video = source_for(start_.video);
+        } else if (const auto only = only_video()) {
+            video = source_for(*only);
+        } else if (screen->before_preview) {
+            video = source_for(screen->before_preview->file);
+        }
+        screen->before_preview.reset();
+        any_back = any_back || (screen->playing && video);
+        back.push_back(std::move(video));
     }
-    // What should play now: the current video of the folder (the preview did not move the
-    // playlist on), or the command line's video.
-    std::optional<VideoSource> back;
-    if (!start_.video.empty()) {
-        back = source_for(start_.video);
-    } else if (const auto only = only_video()) {
-        back = source_for(*only);
-    } else if (playlist_ && playlist_->current()) {
-        back = source_for(*playlist_->current());
-    }
-    if (!back) {
+    if (!any_back) {
         start_wallpaper();  // the preview was all that played
         return;
     }
     apply_rotation();
-    if (engine_->current() != back) {
-        engine_->switch_now(*back);
+    for (std::size_t i = 0; i < screens_.size(); ++i) {
+        Screen& screen = *screens_[i];
+        if (screen.playing && back[i] && screen.engine->current() != back[i]) {
+            screen.engine->switch_now(*back[i]);
+        }
     }
 }
 
@@ -529,20 +699,26 @@ void App::change_settings(const Settings& changed) {
 }
 
 void App::check_coverage() {
-    const bool covered = is_monitor_covered(primary_monitor(), snapshot_windows());
-    if (covered != covered_) {
-        covered_ = covered;
-        log(covered ? L"monitor covered by a window" : L"monitor uncovered");
-        update_pause();
+    const std::vector<WindowState> windows = snapshot_windows();  // once for all monitors
+    for (const auto& screen : screens_) {
+        const bool covered = is_monitor_covered(screen->monitor.rect, windows);
+        if (covered != screen->covered) {
+            screen->covered = covered;
+            log(screen_name(*screen) + (covered ? L" covered by a window" : L" uncovered"));
+        }
     }
+    update_pause();
 }
 
 void App::update_pause() {
-    const bool pause = covered_ || locked_ || display_off_;
-    if (engine_playing_ && pause != paused_) {
-        engine_->set_paused(pause);
-        paused_ = pause;
-        log(pause ? L"paused" : L"playing");
+    for (const auto& screen : screens_) {
+        const bool pause = screen->covered || locked_ || display_off_;
+        if (screen->playing && pause != screen->paused) {
+            screen->engine->set_paused(pause);
+            screen->paused = pause;
+            log((screens_.size() > 1 ? screen_name(*screen) + L": " : std::wstring()) +
+                (pause ? L"paused" : L"playing"));
+        }
     }
 }
 
@@ -554,14 +730,48 @@ void App::check_stacking(const wchar_t* reason) {
 }
 
 void App::check_stacking_now() {
-    // Only while attached: during an attach retry the engine is not behind the icons yet.
-    if (!engine_ || !engine_->alive() || !engine_playing_) {
+    // Only while attached: during an attach retry the engines are not behind the icons yet.
+    if (!all_alive() || !any_playing()) {
         return;
     }
-    if (engine_->below_wallpaper_layer()) {
+    const bool covered = std::any_of(screens_.begin(), screens_.end(), [](const auto& screen) {
+        return screen->playing && screen->engine->below_wallpaper_layer();
+    });
+    if (covered) {
         log(L"Windows' static wallpaper covered the video: putting the video back on top of it");
-        engine_->attach();
+        for (const auto& screen : screens_) {
+            screen->engine->attach(screen->monitor.rect);
+        }
     }
+}
+
+void App::on_display_change() {
+    update_monitors();
+    if (!all_alive()) {
+        return;  // Explorer is restarting: TaskbarCreated rebuilds everything
+    }
+    // One screen per monitor, in display order. A monitor that stays keeps its Screen (and
+    // what it plays); a new one gets a new Screen; a removed one's Screen is destroyed with
+    // `old` at the end of this function (its windows go, Progman repaints).
+    std::vector<std::unique_ptr<Screen>> old = std::move(screens_);
+    screens_.clear();  // a moved-from vector is valid but unspecified: make it empty
+    for (const MonitorInfo& monitor : screen_monitors()) {
+        const auto same = std::find_if(old.begin(), old.end(), [&monitor](const auto& screen) {
+            return screen && screen->monitor.id == monitor.id;
+        });
+        if (same != old.end()) {
+            (*same)->monitor = monitor;            // its new position, size or scaling
+            screens_.push_back(std::move(*same));  // leaves a nullptr in `old`
+        } else {
+            screens_.push_back(make_screen(monitor));
+        }
+    }
+    relabel();
+    apply_audio(settings_.mute, settings_.volume);
+    check_coverage();
+    // Resolution or monitor layout changed: fit every monitor again, start the new ones.
+    attach_attempts_ = 0;
+    try_attach();
 }
 
 void App::quit() {
@@ -584,7 +794,7 @@ void App::quit() {
         display_notify_ = nullptr;
     }
     ::WTSUnRegisterSessionNotification(hwnd_);
-    engine_.reset();
+    screens_.clear();
     tray_.reset();
     ::DestroyWindow(hwnd_);  // WM_DESTROY posts WM_QUIT
 }
@@ -624,8 +834,10 @@ LRESULT App::on_message(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) {
             return 0;
 
         case kPlayerMessage:
-            if (engine_) {
-                engine_->on_player_message();
+            // Every player posts the same message: let each engine read its players' events
+            // (cheap when there are none).
+            for (const auto& screen : screens_) {
+                screen->engine->on_player_message();
             }
             return 0;
 
@@ -647,10 +859,6 @@ LRESULT App::on_message(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) {
             } else if (wparam == kFolderTimer) {
                 ::KillTimer(hwnd, kFolderTimer);
                 rescan_folder();
-            } else if (wparam == kPreloadTimer) {
-                if (engine_) {
-                    engine_->on_preload_timer();
-                }
             } else if (wparam == kCoverageTimer) {
                 ::KillTimer(hwnd, kCoverageTimer);  // timers repeat; this one should fire once
                 check_coverage();
@@ -660,6 +868,13 @@ LRESULT App::on_message(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) {
             } else if (wparam == kLayerTimer) {
                 ::KillTimer(hwnd, kLayerTimer);
                 check_stacking(L"Windows showed a new wallpaper layer");
+            } else {
+                for (const auto& screen : screens_) {
+                    if (wparam == screen->preload_timer) {
+                        screen->engine->on_preload_timer();
+                        break;
+                    }
+                }
             }
             return 0;
 
@@ -712,11 +927,7 @@ LRESULT App::on_message(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) {
             break;
 
         case WM_DISPLAYCHANGE:
-            update_monitors();
-            // Resolution or monitor layout changed: fit the primary monitor again.
-            if (engine_ && engine_->alive()) {
-                engine_->attach();
-            }
+            on_display_change();
             return 0;
 
         case WM_CLOSE:

@@ -7,6 +7,7 @@
 #include <functional>
 #include <memory>
 #include <optional>
+#include <string>
 
 #include "wallflow/desktop_layout.hpp"
 #include "wallflow/load_failures.hpp"
@@ -51,9 +52,14 @@ public:
     VideoEngine(const VideoEngine&) = delete;
     VideoEngine& operator=(const VideoEngine&) = delete;
 
-    // Puts both windows behind the desktop icons (again, e.g. after a resolution change).
-    // Returns nothing if the desktop is not ready yet.
-    std::optional<DesktopLayout> attach();
+    // Puts both windows behind the desktop icons over `area`, one monitor in screen
+    // coordinates (again, e.g. after a resolution change). Returns nothing if the desktop is
+    // not ready yet.
+    std::optional<DesktopLayout> attach(const Rect& area);
+
+    // Put in front of this engine's log lines ("monitor 2: "), so the log of several monitors
+    // can be told apart. Empty with one monitor.
+    void set_label(std::wstring label) { label_ = std::move(label); }
 
     // True if Explorer's static wallpaper layer ended up above one of our windows.
     [[nodiscard]] bool below_wallpaper_layer() const;
@@ -95,6 +101,8 @@ public:
 
     // The video on screen (or loading for the screen), if any.
     [[nodiscard]] std::optional<VideoSource> current() const;
+    // The next video, if it is already loading or loaded for a coming switch.
+    [[nodiscard]] std::optional<VideoSource> coming() const;
 
     void on_player_message();
     void on_preload_timer();
@@ -123,6 +131,8 @@ private:
     void swap();
     // The shown (or waiting) player could not load its video: try the next one.
     void handle_errors();
+    // log() with label_ in front.
+    void say(const std::wstring& text) const;
 
     HWND controller_;
     UINT player_message_;
@@ -142,6 +152,7 @@ private:
     bool gave_up_ = false;   // nothing playable: stop trying
     Rotation rotation_{std::nullopt};
     NextVideo next_;
+    std::wstring label_;
 };
 
 }  // namespace wallflow::win

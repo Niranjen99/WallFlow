@@ -4,6 +4,7 @@
 
 #include <optional>
 
+#include "wallflow/coverage.hpp"  // Rect
 #include "wallflow/desktop_layout.hpp"
 #include "wallflow/win/window_proc.hpp"
 
@@ -24,8 +25,9 @@ public:
     WallpaperWindow(const WallpaperWindow&) = delete;
     WallpaperWindow& operator=(const WallpaperWindow&) = delete;
 
-    // Moves the window behind the desktop icons. Returns nothing if the desktop is not ready.
-    std::optional<DesktopLayout> attach();
+    // Moves the window behind the desktop icons, over `area` (screen coordinates). Returns
+    // nothing if the desktop is not ready.
+    std::optional<DesktopLayout> attach(const Rect& area);
 
     // False once the window is gone, e.g. because Explorer restarted and took its parent
     // (and with it our window) down.

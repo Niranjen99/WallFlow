@@ -122,4 +122,20 @@ void Playlist::start_round() {
     }
 }
 
+std::optional<std::filesystem::path> Playlist::next_avoiding(
+    std::span<const std::filesystem::path> avoid) {
+    // Bounded: in order, size() steps show every video once. Shuffled, the rest of this round
+    // can be only avoided videos, so allow it plus one whole new round: 2 * size() steps.
+    for (std::size_t i = 0; i < 2 * videos_.size(); ++i) {
+        std::optional<std::filesystem::path> video = next();
+        if (!video) {
+            break;
+        }
+        if (std::find(avoid.begin(), avoid.end(), *video) == avoid.end()) {
+            return video;
+        }
+    }
+    return std::nullopt;
+}
+
 }  // namespace wallflow

@@ -69,8 +69,8 @@ WallpaperWindow::~WallpaperWindow() {
     }
 }
 
-std::optional<DesktopLayout> WallpaperWindow::attach() {
-    return attach_behind_icons(hwnd_);
+std::optional<DesktopLayout> WallpaperWindow::attach(const Rect& area) {
+    return attach_behind_icons(hwnd_, area);
 }
 
 LRESULT WallpaperWindow::on_message(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) {

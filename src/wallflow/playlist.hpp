@@ -5,6 +5,7 @@
 #include <filesystem>
 #include <optional>
 #include <random>
+#include <span>
 #include <vector>
 
 namespace wallflow {
@@ -40,6 +41,12 @@ public:
     // Moves to the next video and returns it; nothing if the list is empty. With one video,
     // that video again.
     std::optional<std::filesystem::path> next();
+
+    // Like next(), but passes over the videos in `avoid` (the ones on screen). Nothing if
+    // every video is in `avoid`: then nobody should switch (two monitors, two videos: each
+    // keeps its own instead of both showing the same one).
+    std::optional<std::filesystem::path> next_avoiding(
+        std::span<const std::filesystem::path> avoid);
 
     // The video next() returned last, if it is still in the list.
     [[nodiscard]] const std::optional<std::filesystem::path>& current() const noexcept {

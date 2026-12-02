@@ -35,10 +35,10 @@ VideoEngine::~VideoEngine() {
     ::KillTimer(controller_, preload_timer_);
 }
 
-std::optional<DesktopLayout> VideoEngine::attach() {
+std::optional<DesktopLayout> VideoEngine::attach(const Rect& area) {
     std::optional<DesktopLayout> layout;
     for (Slot& slot : slots_) {
-        layout = slot.window->attach();
+        layout = slot.window->attach(area);
         if (!layout) {
             return std::nullopt;
         }
@@ -86,7 +86,7 @@ void VideoEngine::play(const VideoSource& first, bool paused, std::optional<doub
     rotation_.start_video(now(), paused);
     shown().video = first;
     shown().player->load(first.file, first.loop, paused, first.compatible);
-    log(L"playing " + name_of(first));
+    say(L"playing " + name_of(first));
     // The waiting player stays empty until shortly before the loop end (arm_preload).
 }
 
@@ -138,7 +138,7 @@ void VideoEngine::retry() {
         return;
     }
     failures_.retry();
-    log(L"trying again after failed loads");
+    say(L"trying again after failed loads");
     replan();
 }
 
@@ -192,7 +192,7 @@ void VideoEngine::switch_now(const VideoSource& video) {
     wait.video = video;
     waiting_is_switch_ = true;
     switch_now_ = true;
-    log(L"switching now to " + name_of(video));
+    say(L"switching now to " + name_of(video));
 }
 
 bool VideoEngine::skip() {
@@ -207,7 +207,7 @@ bool VideoEngine::skip() {
         timer_is_switch_ = false;
         mid_loop_switch_ = false;
         switch_now_ = true;
-        log(L"next wallpaper: " + name_of(*waiting().video));
+        say(L"next wallpaper: " + name_of(*waiting().video));
         if (waiting().player->ready()) {
             swap();
         }
@@ -225,6 +225,14 @@ std::optional<VideoSource> VideoEngine::current() const {
     return slots_[shown_].video;
 }
 
+std::optional<VideoSource> VideoEngine::coming() const {
+    return waiting_is_switch_ ? slots_[1 - shown_].video : std::nullopt;
+}
+
+void VideoEngine::say(const std::wstring& text) const {
+    log(label_.empty() ? text : label_ + text);
+}
+
 void VideoEngine::on_player_message() {
     if (!playing_) {
         return;
@@ -240,7 +248,7 @@ void VideoEngine::on_player_message() {
     Slot& on = shown();
     if (!on.window->revealed() && on.player->ready()) {
         on.window->reveal();
-        log(L"first frame ready: wallpaper revealed");
+        say(L"first frame ready: wallpaper revealed");
     }
     if (on.player->ready() && !waiting().video && !timer_armed_ && !paused_) {
         arm_preload();
@@ -316,7 +324,7 @@ void VideoEngine::prepare_waiting() {
             waiting_is_switch_ = true;
             mid_loop_switch_ = true;
             arm_switch(*due);
-            log(L"preloading next video (on time): " + name_of(*next));
+            say(L"preloading next video (on time): " + name_of(*next));
             return;
         }
         // Only one video: nothing to switch to. Count again from now and wait for the loop end.
@@ -337,7 +345,7 @@ void VideoEngine::prepare_waiting() {
         if (failures_.must_switch()) {
             // Its loop cannot restart and there is no other video: hold its last frame.
             failures_.stop();
-            log(L"the video on screen cannot be loaded again and there is no other: "
+            say(L"the video on screen cannot be loaded again and there is no other: "
                 L"holding its last frame");
             return;
         }
@@ -350,7 +358,7 @@ void VideoEngine::prepare_waiting() {
         wait.player->load(target->file, target->loop, true, target->compatible);
     }
     wait.video = target;
-    log(waiting_is_switch_ ? L"preloading next video: " + name_of(*target)
+    say(waiting_is_switch_ ? L"preloading next video: " + name_of(*target)
                            : std::wstring(L"preloading the loop start"));
 }
 
@@ -368,9 +376,9 @@ void VideoEngine::swap() {
     if (waiting_is_switch_) {
         rotation_.start_video(now(), paused_);
         failures_.switched();
-        log(L"switched to " + name_of(*to.video));
+        say(L"switched to " + name_of(*to.video));
     } else {
-        log(L"loop restart");
+        say(L"loop restart");
     }
     waiting_is_switch_ = false;
     switch_now_ = false;
@@ -399,7 +407,7 @@ void VideoEngine::handle_errors() {
 
     // The first video (or the one after a failed one) could not be played.
     if (on.player->last_error() && !on.player->ready() && on.video) {
-        log(L"cannot play " + name_of(*on.video) + L": " + to_wide(*on.player->last_error()));
+        say(L"cannot play " + name_of(*on.video) + L": " + to_wide(*on.player->last_error()));
         std::optional<VideoSource> next;
         if (failures_.shown_failed() == LoadFailures::Next::LoadAgain && next_) {
             next = next_();
@@ -408,12 +416,12 @@ void VideoEngine::handle_errors() {
             on.video = next;
             on.player->load(next->file, next->loop, paused_, next->compatible);
             rotation_.start_video(now(), paused_);
-            log(L"playing " + name_of(*next));
+            say(L"playing " + name_of(*next));
         } else {
             on.player->unload();
             on.video.reset();
             gave_up_ = true;
-            log(L"nothing playable: the normal wallpaper stays");
+            say(L"nothing playable: the normal wallpaper stays");
         }
         return;
     }
@@ -423,7 +431,7 @@ void VideoEngine::handle_errors() {
     // holding its last frame if the loop has already ended, so nothing visible goes wrong.
     if (wait.video && wait.player->last_error() && !wait.player->ready()) {
         const bool was_loop_start = !waiting_is_switch_;
-        log(L"cannot play " + name_of(*wait.video) +
+        say(L"cannot play " + name_of(*wait.video) +
             (was_loop_start ? L" again (deleted?), switching: " : L", skipping it: ") +
             to_wide(*wait.player->last_error()));
         wait.player->unload();
@@ -433,7 +441,7 @@ void VideoEngine::handle_errors() {
         if (failures_.waiting_failed(was_loop_start) == LoadFailures::Next::Stop) {
             // Load nothing more until the folder or the settings change (retry()). Before
             // v0.5.4 this retried at once, forever: a busy loop.
-            log(L"too many failed loads in a row: holding the last frame until the folder or "
+            say(L"too many failed loads in a row: holding the last frame until the folder or "
                 L"the settings change");
             return;
         }

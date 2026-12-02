@@ -63,7 +63,7 @@ std::vector<WindowInfo> snapshot_desktop() {
     return windows;
 }
 
-std::optional<DesktopLayout> attach_behind_icons(HWND window) {
+std::optional<DesktopLayout> attach_behind_icons(HWND window, const Rect& screen_area) {
     HWND progman = ::FindWindowW(L"Progman", nullptr);
     if (progman == nullptr) {
         return std::nullopt;  // Explorer is not running (yet)
@@ -95,12 +95,9 @@ std::optional<DesktopLayout> attach_behind_icons(HWND window) {
         return std::nullopt;
     }
 
-    // Cover the primary monitor. A child window is positioned in its parent's coordinates,
-    // which start at the top-left of all monitors together, not at the primary monitor.
-    MONITORINFO monitor{};
-    monitor.cbSize = sizeof monitor;
-    ::GetMonitorInfoW(::MonitorFromPoint(POINT{0, 0}, MONITOR_DEFAULTTOPRIMARY), &monitor);
-    RECT area = monitor.rcMonitor;
+    // Cover our monitor. A child window is positioned in its parent's coordinates, which
+    // start at the top-left of all monitors together, not at the primary monitor.
+    RECT area{screen_area.left, screen_area.top, screen_area.right, screen_area.bottom};
     // A RECT is two POINTs in a row (left/top, right/bottom), so it can be converted as such.
     ::MapWindowPoints(HWND_DESKTOP, parent, reinterpret_cast<POINT*>(&area), 2);
 

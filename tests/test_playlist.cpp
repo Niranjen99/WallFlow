@@ -1,4 +1,5 @@
 #include <algorithm>
+#include <cstdint>
 #include <filesystem>
 #include <fstream>
 #include <set>
@@ -148,4 +149,42 @@ TEST(Playlist, ScansOnlyVideosInTheFolder) {
     fs::remove_all(dir);
 
     EXPECT_TRUE(wallflow::scan_folder(dir).empty());  // missing folder: empty, no exception
+}
+
+TEST(Playlist, NextAvoidingSkipsVideosOnOtherMonitors) {
+    Playlist playlist(false, 1);
+    const auto v = paths({L"a.mp4", L"b.mp4", L"c.mp4"});
+    playlist.set_videos(v);
+    EXPECT_EQ(playlist.next_avoiding({}), v[0]);
+    // b is on another monitor: c instead, and the order goes on from c.
+    const std::vector<fs::path> on_screen{v[1]};
+    EXPECT_EQ(playlist.next_avoiding(on_screen), v[2]);
+    EXPECT_EQ(playlist.next(), v[0]);
+}
+
+TEST(Playlist, NextAvoidingWhenEveryVideoIsShown) {
+    Playlist playlist(false, 1);
+    const auto v = paths({L"a.mp4", L"b.mp4"});
+    playlist.set_videos(v);
+    // Two videos, both on screen: nothing to switch to.
+    EXPECT_FALSE(playlist.next_avoiding(v).has_value());
+    // One of them goes off screen: that one.
+    const std::vector<fs::path> only_b{v[1]};
+    EXPECT_EQ(playlist.next_avoiding(only_b), v[0]);
+
+    Playlist empty(false, 1);
+    EXPECT_FALSE(empty.next_avoiding(v).has_value());
+}
+
+TEST(Playlist, ShuffledNextAvoidingNeverPicksAShownVideo) {
+    const auto v = paths({L"a.mp4", L"b.mp4", L"c.mp4", L"d.mp4"});
+    for (std::uint32_t seed = 1; seed <= 50; ++seed) {
+        Playlist playlist(true, seed);
+        playlist.set_videos(v);
+        const std::vector<fs::path> on_screen{v[0], v[2]};
+        for (int i = 0; i < 10; ++i) {
+            const fs::path next = playlist.next_avoiding(on_screen).value();
+            EXPECT_TRUE(next == v[1] || next == v[3]) << "seed " << seed;
+        }
+    }
 }
