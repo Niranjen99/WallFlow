@@ -143,6 +143,9 @@ void App::update_monitors() {
         }
     }
     monitors_ = std::move(now);
+    if (settings_window_) {
+        settings_window_->monitors_changed(screen_monitors());
+    }
 }
 
 std::vector<MonitorInfo> App::screen_monitors() const {
@@ -717,7 +720,7 @@ void App::open_settings_window() {
             [this](bool muted, int volume) { apply_audio(muted, volume); },
             [this] { settings_window_closed(); });
     }
-    settings_window_->show(settings_);
+    settings_window_->show(settings_, screen_monitors());
 }
 
 void App::preview(const VideoSource& video) {
@@ -755,14 +758,25 @@ bool App::can_skip() const {
     return Rotation::can_skip(rotating, playlist_ ? playlist_->size() : 0);
 }
 
-void App::next_wallpaper() {
+std::wstring App::group_title(const Group& group) const {
+    const std::vector<MonitorInfo> all = screen_monitors();
+    std::wstring numbers;
+    for (const MonitorInfo& monitor : group.monitors) {
+        const auto at = std::find_if(all.begin(), all.end(), [&](const auto& m) { return m.id == monitor.id; });
+        numbers += (numbers.empty() ? L"" : L" + ") + std::to_wstring(at - all.begin() + 1);
+    }
+    return (group.monitors.size() > 1 ? L"Monitors " : L"Monitor ") + numbers;
+}
+
+void App::next_wallpaper(std::optional<std::size_t> only) {
     // Checked again: the folder may have changed while the menu was open.
-    if (!can_skip()) {
+    if (!can_skip() || (only && *only >= groups_.size())) {
         return;
     }
     bool any = false;
-    for (const auto& group : groups_) {
-        if (group->playing && group->engine->skip()) {
+    for (std::size_t i = 0; i < groups_.size(); ++i) {
+        const Group& group = *groups_[i];
+        if ((!only || *only == i) && group.playing && group.engine->skip()) {
             any = true;
         }
     }
@@ -960,7 +974,16 @@ LRESULT App::on_message(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) {
             if (LOWORD(lparam) == WM_LBUTTONUP) {
                 open_settings_window();
             } else if (LOWORD(lparam) == WM_RBUTTONUP) {
-                switch (tray_->show_menu(can_skip())) {
+                std::vector<std::wstring> titles;
+                for (const auto& group : groups_) {
+                    titles.push_back(group_title(*group));
+                }
+                const UINT chosen = tray_->show_menu(can_skip(), titles);
+                if (chosen >= TrayIcon::kNextGroup && chosen < TrayIcon::kNextGroup + titles.size()) {
+                    next_wallpaper(chosen - TrayIcon::kNextGroup);
+                    return 0;
+                }
+                switch (chosen) {
                     case TrayIcon::kNextWallpaper:
                         next_wallpaper();
                         break;

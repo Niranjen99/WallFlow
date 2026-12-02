@@ -10,8 +10,10 @@
 #include <type_traits>
 #include <vector>
 
+#include "wallflow/monitors.hpp"
 #include "wallflow/settings.hpp"
 #include "wallflow/settings_form.hpp"
+#include "wallflow/win/identify_window.hpp"
 #include "wallflow/win/window_proc.hpp"
 
 struct IFileDialog;  // <shobjidl.h>, only used through a pointer here
@@ -51,8 +53,11 @@ public:
     SettingsWindow(const SettingsWindow&) = delete;
     SettingsWindow& operator=(const SettingsWindow&) = delete;
 
-    // Opens the window (or brings it to the front) showing `settings`.
-    void show(const Settings& settings);
+    // Opens the window (or brings it to the front) showing `settings`. `monitors` in display
+    // order: with 2 or more the window has a Monitors section (Video letters and timing).
+    void show(const Settings& settings, const std::vector<MonitorInfo>& monitors);
+    // Monitors were plugged in, removed or moved: show the new list.
+    void monitors_changed(const std::vector<MonitorInfo>& monitors);
     // The settings changed elsewhere (settings.json edited by hand): show the new values.
     void update(const Settings& settings);
     // Videos were added to or deleted from the folder: refresh the list.
@@ -80,8 +85,22 @@ private:
     struct Palette {
         COLORREF background, text, secondary, field, track, accent, knob, error;
     };
+    // One line per monitor in the Monitors section, and one per group under Advanced timing.
+    struct MonitorRow {
+        HWND name = nullptr, where = nullptr, video_label = nullptr, letter = nullptr;
+    };
+    struct GroupRow {
+        std::wstring letter;
+        HWND name = nullptr, monitors = nullptr, timer_label = nullptr, timer = nullptr;
+    };
+    // Where the Monitors section's parts go (y at 96 DPI); see column().
+    struct Column {
+        int rows_top, together, advanced, hint, groups_top, bottom;
+    };
 
     void create_window();
+    // A child control with our font. Created in tab order, or placed by fix_tab_order().
+    HWND add(const wchar_t* type, const wchar_t* text, DWORD style, int id = 0, DWORD ex_style = 0);
     void create_controls();
     void create_fonts();
     void layout();
@@ -113,6 +132,30 @@ private:
     [[nodiscard]] int selected_row() const;
     [[nodiscard]] int scale(int value) const;
     [[nodiscard]] std::wstring text_of(HWND control) const;
+
+    // ---- Monitors section (only with 2+ monitors)
+    [[nodiscard]] bool has_monitors() const { return monitors_.size() > 1; }
+    [[nodiscard]] bool panel_open() const { return advanced_open_ && group_rows_.size() > 1; }
+    [[nodiscard]] Column column() const;
+    // The client size the window needs now (96 DPI units).
+    [[nodiscard]] SIZE wanted_size() const;
+    // Makes the window that size (after monitors or groups changed), keeping its position.
+    void resize_to_fit();
+    void rebuild_monitor_rows();
+    void destroy_group_rows();
+    // Shows what settings_ says in the section: letters, groups, timers, the switch. Rebuilds
+    // the group rows if the groups changed, then lays out again.
+    void refresh_monitors();
+    void theme_monitor_controls();
+    // Tab order = z-order: puts the section's controls after the per-video ones.
+    void fix_tab_order();
+    void identify();
+    void pick_letter(std::size_t monitor);
+    void pick_timer(std::size_t group);
+    [[nodiscard]] bool together_mixed() const;
+    void draw_static(const DRAWITEMSTRUCT& item);
+    void draw_layout(HDC dc, const RECT& area);
+    void draw_expander(const DRAWITEMSTRUCT& item);
 
     HINSTANCE instance_;
     ChangeHandler on_change_;
@@ -149,6 +192,17 @@ private:
     HWND status_ = nullptr, apply_ = nullptr, close_ = nullptr;
     HWND version_ = nullptr;
     HWND tooltip_ = nullptr;
+
+    // Monitors section.
+    std::vector<MonitorInfo> monitors_;  // display order
+    std::vector<MonitorRow> monitor_rows_;
+    std::vector<GroupRow> group_rows_;
+    HWND monitors_heading_ = nullptr, identify_ = nullptr, layout_ = nullptr;
+    HWND together_ = nullptr, advanced_ = nullptr, advanced_hint_ = nullptr;
+    bool advanced_open_ = false;
+    int width_ = 0;   // client size at 96 DPI (see wanted_size)
+    int height_ = 0;
+    std::unique_ptr<IdentifyOverlay> identify_overlay_;
 };
 
 }  // namespace wallflow::win

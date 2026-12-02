@@ -10,6 +10,7 @@
 #include <filesystem>
 #include <optional>
 #include <string>
+#include <tuple>
 #include <utility>
 
 // GDI+ uses unqualified min/max, which NOMINMAX removes from <windows.h>: give it std's.
@@ -19,6 +20,8 @@ using std::min;
 }  // namespace Gdiplus
 #include <gdiplus.h>
 
+#include "wallflow/groups.hpp"
+#include "wallflow/monitor_form.hpp"
 #include "wallflow/playlist.hpp"
 #include "wallflow/version.hpp"
 #include "wallflow/win/theme.hpp"
@@ -31,6 +34,9 @@ constexpr wchar_t kClassName[] = L"WallFlow.Settings";
 // Sent to ourselves after a loop field loses focus: by then the focus has moved, so we can
 // tell "moved to the other loop field" (do not apply half a loop yet) from "left the loop".
 constexpr UINT kLoopFocusMessage = WM_APP + 1;
+// Posted after a Video letter or Timer was picked: the section is rebuilt once the combo box
+// has finished handling its own selection (it may be one of the controls rebuilt).
+constexpr UINT kRefreshMonitorsMessage = WM_APP + 2;
 
 Gdiplus::Color to_gdiplus(COLORREF color) {
     return Gdiplus::Color(255, GetRValue(color), GetGValue(color), GetBValue(color));
@@ -61,12 +67,22 @@ enum ControlId : int {
     kPreview,
     kApply,
     kClose,
+    kIdentify,
+    kTogether,
+    kAdvanced,
+    kMonitorLetter = 300,  // + monitor index
+    kGroupTimer = 400,     // + group index
 };
 
 // Client area size in pixels at 100% scaling (96 DPI); scale() converts.
 constexpr int kWidth = 520;
 constexpr int kHeight = 672;
 constexpr int kMargin = 20;
+// With 2+ monitors a second column (the Monitors section) to the right of the first.
+constexpr int kColumnWidth = 460;
+constexpr int kMonitorRow = 32;
+// Space the status line and the Apply/Close row take at the bottom.
+constexpr int kBottomRows = 92;
 // A switch (draw_toggle, fit_toggle), at 96 DPI: pill offset and width, gap before the text,
 // and the space the focus rectangle needs around the text (half on each side).
 constexpr int kPillLeft = 1;
@@ -89,9 +105,20 @@ constexpr wchar_t kCompatibleTooltip[] =
     L"some videos wrongly through DirectX. Decodes it with Vulkan instead, which costs a little "
     L"more (measured with a 4K video on an RTX 3070: about +1.5% CPU, +250 MB).";
 constexpr wchar_t kOnlyTooltip[] = L"No rotation: this video loops until you turn this off.";
+constexpr wchar_t kTogetherTooltip[] =
+    L"On: all groups load and switch at the same moment, which uses more CPU, GPU and memory "
+    L"at once.\n\nOff (lighter): the switches are spread out over the duration.";
 // Ids of the tooltip tools that cover a switch by its rectangle (see create_controls).
 constexpr UINT_PTR kCompatibleTip = 1;
 constexpr UINT_PTR kOnlyTip = 2;
+constexpr UINT_PTR kTogetherTip = 3;
+
+// `color` mixed into `base`: amount 0 = base, 1 = color.
+COLORREF blend(COLORREF base, COLORREF color, double amount) {
+    auto mix = [amount](int a, int b) { return static_cast<BYTE>(std::lround(a + (b - a) * amount)); };
+    return RGB(mix(GetRValue(base), GetRValue(color)), mix(GetGValue(base), GetGValue(color)),
+               mix(GetBValue(base), GetBValue(color)));
+}
 
 // The standard Windows folder picker. COM: CoCreateInstance makes the dialog object;
 // ComPtr calls Release() on each interface when it goes out of scope, like a unique_ptr for
@@ -184,11 +211,15 @@ SettingsWindow::~SettingsWindow() {
     }
 }
 
-void SettingsWindow::show(const Settings& settings) {
+void SettingsWindow::show(const Settings& settings, const std::vector<MonitorInfo>& monitors) {
     if (hwnd_ == nullptr || settings_ == applied_) {
         settings_ = settings;  // (an open window with unapplied edits keeps them)
     }
     applied_ = settings;
+    if (hwnd_ != nullptr && monitors != monitors_) {
+        monitors_changed(monitors);
+    }
+    monitors_ = monitors;
     if (hwnd_ == nullptr) {
         create_window();
         ::ShowWindow(hwnd_, SW_SHOW);
@@ -219,6 +250,14 @@ void SettingsWindow::update(const Settings& settings) {
     settings_ = settings;
     if (hwnd_ != nullptr) {
         fill_from_settings();
+    }
+}
+
+void SettingsWindow::monitors_changed(const std::vector<MonitorInfo>& monitors) {
+    monitors_ = monitors;
+    if (hwnd_ != nullptr) {
+        rebuild_monitor_rows();
+        refresh_monitors();
     }
 }
 
@@ -264,7 +303,14 @@ void SettingsWindow::create_window() {
                    SWP_NOZORDER | SWP_NOACTIVATE);
     dpi_ = ::GetDpiForWindow(hwnd_);
 
-    RECT frame{0, 0, scale(kWidth), scale(kHeight)};
+    create_fonts();
+    create_controls();
+    rebuild_monitor_rows();
+    refresh_monitors();  // creates the group rows, so the size below is right
+    const SIZE size = wanted_size();
+    width_ = size.cx;
+    height_ = size.cy;
+    RECT frame{0, 0, scale(width_), scale(height_)};
     ::AdjustWindowRectExForDpi(&frame, style, FALSE, WS_EX_CONTROLPARENT, dpi_);
     const int width = frame.right - frame.left;
     const int height = frame.bottom - frame.top;
@@ -273,8 +319,6 @@ void SettingsWindow::create_window() {
                    work.top + (work.bottom - work.top - height) / 2, width, height,
                    SWP_NOZORDER | SWP_NOACTIVATE);
 
-    create_fonts();
-    create_controls();
     layout();
     apply_theme();  // before the window is first shown, so it never flashes white in dark mode
     fill_from_settings();
@@ -292,15 +336,14 @@ void SettingsWindow::create_fonts() {
     heading_font_.reset(::CreateFontIndirectW(&heading));
 }
 
+HWND SettingsWindow::add(const wchar_t* type, const wchar_t* text, DWORD style, int id, DWORD ex_style) {
+    HWND control = ::CreateWindowExW(ex_style, type, text, WS_CHILD | WS_VISIBLE | style, 0, 0, 0, 0, hwnd_,
+                                     reinterpret_cast<HMENU>(static_cast<INT_PTR>(id)), instance_, nullptr);
+    ::SendMessageW(control, WM_SETFONT, reinterpret_cast<WPARAM>(font_.get()), FALSE);
+    return control;
+}
+
 void SettingsWindow::create_controls() {
-    auto add = [this](const wchar_t* type, const wchar_t* text, DWORD style, int id = 0,
-                      DWORD ex_style = 0) {
-        HWND control = ::CreateWindowExW(ex_style, type, text, WS_CHILD | WS_VISIBLE | style, 0, 0,
-                                         0, 0, hwnd_, reinterpret_cast<HMENU>(static_cast<INT_PTR>(id)),
-                                         instance_, nullptr);
-        ::SendMessageW(control, WM_SETFONT, reinterpret_cast<WPARAM>(font_.get()), FALSE);
-        return control;
-    };
     constexpr DWORD label = SS_LEFT | SS_CENTERIMAGE | SS_NOPREFIX;
     constexpr DWORD field = ES_AUTOHSCROLL | WS_TABSTOP;
     // Toggles are owner-drawn buttons: we paint the switch ourselves (draw_toggle), because a
@@ -358,7 +401,16 @@ void SettingsWindow::create_controls() {
     apply_ = add(WC_BUTTONW, L"Apply", BS_PUSHBUTTON | WS_TABSTOP, kApply);
     close_ = add(WC_BUTTONW, L"Close", BS_PUSHBUTTON | WS_TABSTOP, kClose);
 
-    for (HWND heading : {folder_heading_, videos_heading_}) {
+    // The Monitors section's fixed parts (hidden with one monitor). The rows come and go with
+    // the monitors and groups (rebuild_monitor_rows, refresh_monitors).
+    monitors_heading_ = add(WC_STATICW, L"Monitors", label);
+    identify_ = add(WC_BUTTONW, L"Identify", BS_PUSHBUTTON | WS_TABSTOP, kIdentify);
+    layout_ = add(WC_STATICW, L"", SS_OWNERDRAW);  // the picture of the monitors, draw_layout
+    together_ = add(WC_BUTTONW, L"Switch all groups at the same time", toggle, kTogether);
+    advanced_ = add(WC_BUTTONW, L"Advanced timing", BS_OWNERDRAW | WS_TABSTOP, kAdvanced);
+    advanced_hint_ = add(WC_STATICW, L"Same timer = same moment. Timers are spread out over the duration.", label);
+
+    for (HWND heading : {folder_heading_, videos_heading_, monitors_heading_}) {
         ::SendMessageW(heading, WM_SETFONT, reinterpret_cast<WPARAM>(heading_font_.get()), FALSE);
     }
 
@@ -383,9 +435,11 @@ void SettingsWindow::create_controls() {
     // gets no mouse messages: they go to the window under it, ours. So each switch gets two
     // tools: the control itself (while enabled) and its rectangle on our window (while
     // disabled; the rectangle is set in layout()).
-    const std::pair<HWND, const wchar_t*> switch_tips[] = {{compatible_, kCompatibleTooltip},
-                                                           {only_, kOnlyTooltip}};
-    for (const auto& [control, text] : switch_tips) {
+    const std::tuple<HWND, const wchar_t*, UINT_PTR> switch_tips[] = {
+        {compatible_, kCompatibleTooltip, kCompatibleTip},
+        {only_, kOnlyTooltip, kOnlyTip},
+        {together_, kTogetherTooltip, kTogetherTip}};
+    for (const auto& [control, text, rect_id] : switch_tips) {
         TOOLINFOW info{};
         info.cbSize = sizeof info;
         info.uFlags = TTF_IDISHWND | TTF_SUBCLASS;
@@ -394,7 +448,7 @@ void SettingsWindow::create_controls() {
         info.lpszText = const_cast<wchar_t*>(text);
         ::SendMessageW(tooltip_, TTM_ADDTOOLW, 0, reinterpret_cast<LPARAM>(&info));
         info.uFlags = TTF_SUBCLASS;
-        info.uId = control == compatible_ ? kCompatibleTip : kOnlyTip;
+        info.uId = rect_id;
         ::SendMessageW(tooltip_, TTM_ADDTOOLW, 0, reinterpret_cast<LPARAM>(&info));
     }
     // Labels only get mouse messages (and so tooltips) with SS_NOTIFY.
@@ -457,15 +511,48 @@ void SettingsWindow::layout() {
     place(preview_, right - 110, 523, 110, 28);
     place(only_, m, 556, 360, row);
 
-    place(status_, m, 590, right - m, 22);
-    place(version_, m, 633, 160, 22);
-    place(apply_, right - 96 - 10 - 96, 628, 96, 30);
-    place(close_, right - 96, 628, 96, 30);
+    // The bottom rows span the whole window (both columns with 2+ monitors).
+    const int bottom = height_ > 0 ? height_ : kHeight;
+    const int far_right = (width_ > 0 ? width_ : kWidth) - kMargin;
+    place(status_, m, bottom - 82, far_right - m, 22);
+    place(version_, m, bottom - 39, 160, 22);
+    place(apply_, far_right - 96 - 10 - 96, bottom - 44, 96, 30);
+    place(close_, far_right - 96, bottom - 44, 96, 30);
 
-    for (HWND toggle : {wait_loop_, shuffle_, mute_, autostart_, compatible_, only_}) {
+    if (has_monitors()) {
+        // The second column: x from kWidth (the first column's right margin is the gap).
+        constexpr int c = kWidth;
+        constexpr int c_right = kWidth + kColumnWidth - kMargin;
+        const Column col = column();
+        place(monitors_heading_, c, 14, 200, 24);
+        place(identify_, c_right - 96, 11, 96, 28);
+        place(layout_, c, 48, c_right - c, 100);
+        for (std::size_t i = 0; i < monitor_rows_.size(); ++i) {
+            const MonitorRow& r = monitor_rows_[i];
+            const int y = col.rows_top + static_cast<int>(i) * kMonitorRow;
+            place(r.name, c, y, 104, row);
+            place(r.where, c + 108, y, 176, row);
+            place(r.video_label, c + 292, y, 44, row);
+            place(r.letter, c + 340, y + 1, 70, 240);  // a combo box's height includes its list
+        }
+        place(together_, c, col.together, 420, row);
+        place(advanced_, c, col.advanced, 160, row);
+        place(advanced_hint_, c, col.hint, c_right - c, 22);
+        for (std::size_t i = 0; i < group_rows_.size(); ++i) {
+            const GroupRow& r = group_rows_[i];
+            const int y = col.groups_top + static_cast<int>(i) * kMonitorRow;
+            place(r.name, c, y, 90, row);
+            place(r.monitors, c + 94, y, 194, row);
+            place(r.timer_label, c + 292, y, 44, row);
+            place(r.timer, c + 340, y + 1, 96, 240);
+        }
+    }
+
+    for (HWND toggle : {wait_loop_, shuffle_, mute_, autostart_, compatible_, only_, together_}) {
         fit_toggle(toggle);
     }
-    for (const auto& [control, id] : {std::pair{compatible_, kCompatibleTip}, std::pair{only_, kOnlyTip}}) {
+    for (const auto& [control, id] : {std::pair{compatible_, kCompatibleTip}, std::pair{only_, kOnlyTip},
+                                      std::pair{together_, kTogetherTip}}) {
         TOOLINFOW info{};
         info.cbSize = sizeof info;
         info.hwnd = hwnd_;
@@ -481,7 +568,10 @@ void SettingsWindow::layout() {
     ::GetClientRect(list_, &list);
     const int time_column = scale(76);
     const int decoding_column = scale(110);
-    const int scrollbar = ::GetSystemMetricsForDpi(SM_CXVSCROLL, dpi_);
+    // Room for the scrollbar, unless the list shows it already (then the client area is
+    // narrower by it): layout() runs again once the list is filled.
+    const bool has_scrollbar = (::GetWindowLongPtrW(list_, GWL_STYLE) & WS_VSCROLL) != 0;
+    const int scrollbar = has_scrollbar ? 0 : ::GetSystemMetricsForDpi(SM_CXVSCROLL, dpi_);
     ListView_SetColumnWidth(list_, 0, std::max(scale(100), static_cast<int>(list.right) - 2 * time_column -
                                                                 decoding_column - scrollbar));
     ListView_SetColumnWidth(list_, 1, time_column);
@@ -519,6 +609,7 @@ void SettingsWindow::apply_theme() {
     ::SetWindowTheme(list_, dark_ ? L"DarkMode_Explorer" : L"Explorer", nullptr);
     ::SetWindowTheme(ListView_GetHeader(list_), dark_ ? L"DarkMode_ItemsView" : L"ItemsView", nullptr);
     ::SetWindowTheme(tooltip_, dark_ ? L"DarkMode_Explorer" : nullptr, nullptr);
+    theme_monitor_controls();
     // The slider caches its background; a theme reset (WM_THEMECHANGED) makes it drop that.
     ::SetWindowTheme(volume_, nullptr, nullptr);
     ListView_SetBkColor(list_, palette_.field);
@@ -540,6 +631,7 @@ void SettingsWindow::fill_from_settings() {
         ::InvalidateRect(toggle, nullptr, FALSE);
     }
     fill_video_list();
+    refresh_monitors();
     update_apply_button();
 }
 
@@ -636,6 +728,8 @@ bool SettingsWindow::toggle_on(int id) const {
             return settings_.mute;
         case kStartWithWindows:
             return settings_.start_with_windows;
+        case kTogether:
+            return timing_of(plan_groups(monitors_, settings_)) == Timing::Together;
         case kCompatible: {
             const int row = selected_row();
             return row >= 0 && rows_[row].compatible;
@@ -700,6 +794,7 @@ void SettingsWindow::on_command(int id, int code) {
         case kStartWithWindows:
         case kCompatible:
         case kOnlyVideo:
+        case kTogether:
             // A quick second click on an owner-drawn button arrives as a double-click.
             if (code == BN_CLICKED || code == BN_DOUBLECLICKED) {
                 toggle(id);
@@ -726,6 +821,15 @@ void SettingsWindow::on_command(int id, int code) {
         case kPreview:
             preview();
             break;
+        case kIdentify:
+            identify();
+            break;
+        case kAdvanced:
+            if (code == BN_CLICKED || code == BN_DOUBLECLICKED) {
+                advanced_open_ = !advanced_open_;
+                refresh_monitors();
+            }
+            break;
         case IDOK:  // Enter (sent by IsDialogMessage)
         case kApply:
             apply();
@@ -735,6 +839,13 @@ void SettingsWindow::on_command(int id, int code) {
             close_asking();
             break;
         default:
+            if (code == CBN_SELCHANGE && id >= kMonitorLetter &&
+                id < kMonitorLetter + static_cast<int>(monitor_rows_.size())) {
+                pick_letter(static_cast<std::size_t>(id - kMonitorLetter));
+            } else if (code == CBN_SELCHANGE && id >= kGroupTimer &&
+                       id < kGroupTimer + static_cast<int>(group_rows_.size())) {
+                pick_timer(static_cast<std::size_t>(id - kGroupTimer));
+            }
             break;
     }
 }
@@ -795,6 +906,14 @@ void SettingsWindow::toggle(int id) {
             update_rotation_controls();
             status = on ? std::wstring(L"Only this video will play, looping.")
                         : std::wstring(L"All videos in the folder will play again.");
+            break;
+        }
+        case kTogether: {
+            // From off or custom: all together. From all together: each group on its own.
+            set_switch_together(settings_, !toggle_on(kTogether));
+            status = settings_.switch_together ? L"All groups switch at the same time."
+                                               : L"Groups switch one after another.";
+            refresh_monitors();
             break;
         }
         default:
@@ -900,6 +1019,8 @@ void SettingsWindow::draw_toggle(const DRAWITEMSTRUCT& item) {
     // A switch like Windows 11's: a pill, filled with the accent colour when on, with a knob
     // that sits on the right when on and on the left when off.
     const bool on = toggle_on(static_cast<int>(item.CtlID));
+    // "Custom" (only the timing switch): a dashed pill with the knob in the middle.
+    const bool mixed = item.CtlID == kTogether && together_mixed();
     const bool disabled = (item.itemState & ODS_DISABLED) != 0;
     const int height = scale(20);
     const int width = scale(kPillWidth);
@@ -924,14 +1045,20 @@ void SettingsWindow::draw_toggle(const DRAWITEMSTRUCT& item) {
         path.CloseFigure();
         Gdiplus::SolidBrush fill(to_gdiplus(on ? accent : palette_.background));
         g.FillPath(&fill, &path);
-        Gdiplus::Pen outline(to_gdiplus(on ? accent : line), pen);
+        Gdiplus::Pen outline(to_gdiplus(on || mixed ? accent : line), pen);
+        if (mixed) {
+            outline.SetDashStyle(Gdiplus::DashStyleDash);
+        }
         g.DrawPath(&outline, &path);
 
         const float knob = static_cast<float>(height - scale(10));
-        const float knob_left = on ? static_cast<float>(pill.right - scale(5)) - knob
-                                   : static_cast<float>(pill.left + scale(5));
+        float knob_left = on ? static_cast<float>(pill.right - scale(5)) - knob
+                             : static_cast<float>(pill.left + scale(5));
+        if (mixed) {
+            knob_left = static_cast<float>(pill.left) + (static_cast<float>(width) - knob) / 2;
+        }
         const float knob_top = static_cast<float>(pill.top) + (static_cast<float>(height) - knob) / 2;
-        Gdiplus::SolidBrush knob_fill(to_gdiplus(on ? palette_.knob : line));
+        Gdiplus::SolidBrush knob_fill(to_gdiplus(on ? palette_.knob : mixed ? accent : line));
         g.FillEllipse(&knob_fill, knob_left, knob_top, knob, knob);
     }  // the Graphics object is done with the DC before GDI draws the text
 
@@ -1102,6 +1229,333 @@ void SettingsWindow::volume_moved() {
     }
 }
 
+// ---- Monitors section ---------------------------------------------------------------------
+
+SettingsWindow::Column SettingsWindow::column() const {
+    Column col{};
+    col.rows_top = 160;
+    col.together = col.rows_top + static_cast<int>(monitor_rows_.size()) * kMonitorRow + 6;
+    col.advanced = col.together + 34;
+    col.hint = col.advanced + 32;
+    col.groups_top = col.hint + 28;
+    col.bottom = panel_open() ? col.groups_top + static_cast<int>(group_rows_.size()) * kMonitorRow
+                              : col.advanced + 26;
+    return col;
+}
+
+SIZE SettingsWindow::wanted_size() const {
+    if (!has_monitors()) {
+        return {kWidth, kHeight};  // one monitor: exactly the window of before
+    }
+    return {kWidth + kColumnWidth, std::max(kHeight, column().bottom + 20 + kBottomRows)};
+}
+
+void SettingsWindow::resize_to_fit() {
+    const SIZE size = wanted_size();
+    if (size.cx == width_ && size.cy == height_) {
+        return;
+    }
+    width_ = size.cx;
+    height_ = size.cy;
+    const auto style = static_cast<DWORD>(::GetWindowLongPtrW(hwnd_, GWL_STYLE));
+    const auto ex_style = static_cast<DWORD>(::GetWindowLongPtrW(hwnd_, GWL_EXSTYLE));
+    RECT frame{0, 0, scale(width_), scale(height_)};
+    ::AdjustWindowRectExForDpi(&frame, style, FALSE, ex_style, dpi_);
+    ::SetWindowPos(hwnd_, nullptr, 0, 0, frame.right - frame.left, frame.bottom - frame.top,
+                   SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+    layout();  // the bottom rows follow the new size
+}
+
+void SettingsWindow::rebuild_monitor_rows() {
+    for (const MonitorRow& r : monitor_rows_) {
+        for (HWND control : {r.name, r.where, r.video_label, r.letter}) {
+            ::DestroyWindow(control);
+        }
+    }
+    monitor_rows_.clear();
+    if (!has_monitors()) {
+        return;
+    }
+    constexpr DWORD label = SS_LEFT | SS_CENTERIMAGE | SS_NOPREFIX;
+    const std::vector<std::wstring> letters = letter_choices(monitors_.size());
+    for (std::size_t i = 0; i < monitors_.size(); ++i) {
+        MonitorRow r;
+        r.name = add(WC_STATICW, (L"Monitor " + std::to_wstring(i + 1)).c_str(), SS_OWNERDRAW);
+        r.where = add(WC_STATICW, describe(monitors_[i], monitors_).c_str(), label);
+        r.video_label = add(WC_STATICW, L"Video", label);
+        r.letter = add(WC_COMBOBOXW, L"", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP,
+                       kMonitorLetter + static_cast<int>(i));
+        for (const std::wstring& letter : letters) {
+            ::SendMessageW(r.letter, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(letter.c_str()));
+        }
+        monitor_rows_.push_back(r);
+    }
+    theme_monitor_controls();
+}
+
+void SettingsWindow::destroy_group_rows() {
+    for (const GroupRow& r : group_rows_) {
+        for (HWND control : {r.name, r.monitors, r.timer_label, r.timer}) {
+            ::DestroyWindow(control);
+        }
+    }
+    group_rows_.clear();
+}
+
+void SettingsWindow::refresh_monitors() {
+    if (hwnd_ == nullptr) {
+        return;
+    }
+    const bool show = has_monitors();
+    for (HWND control : {monitors_heading_, identify_, layout_, together_, advanced_}) {
+        ::ShowWindow(control, show ? SW_SHOWNA : SW_HIDE);
+    }
+    if (!show) {
+        destroy_group_rows();
+        ::ShowWindow(advanced_hint_, SW_HIDE);
+        resize_to_fit();
+        layout();
+        return;
+    }
+    const std::vector<MonitorGroup> groups = plan_groups(monitors_, settings_);
+
+    // Each monitor's letter. A letter from settings.json beyond the offered ones is added.
+    for (const MonitorGroup& group : groups) {
+        for (const std::size_t i : group.monitors) {
+            if (i >= monitor_rows_.size()) {
+                continue;
+            }
+            HWND combo = monitor_rows_[i].letter;
+            auto at = ::SendMessageW(combo, CB_FINDSTRINGEXACT, static_cast<WPARAM>(-1),
+                                     reinterpret_cast<LPARAM>(group.letter.c_str()));
+            if (at == CB_ERR) {
+                at = ::SendMessageW(combo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(group.letter.c_str()));
+            }
+            ::SendMessageW(combo, CB_SETCURSEL, static_cast<WPARAM>(at), 0);
+        }
+    }
+
+    // One row per group under Advanced timing: rebuilt when the groups changed.
+    bool same = group_rows_.size() == groups.size();
+    for (std::size_t k = 0; same && k < groups.size(); ++k) {
+        same = group_rows_[k].letter == groups[k].letter;
+    }
+    if (!same) {
+        destroy_group_rows();
+        constexpr DWORD label = SS_LEFT | SS_CENTERIMAGE | SS_NOPREFIX;
+        for (std::size_t k = 0; k < groups.size(); ++k) {
+            GroupRow r;
+            r.letter = groups[k].letter;
+            r.name = add(WC_STATICW, (L"Video " + r.letter).c_str(), SS_OWNERDRAW);
+            r.monitors = add(WC_STATICW, L"", label);
+            r.timer_label = add(WC_STATICW, L"Timer", label);
+            r.timer = add(WC_COMBOBOXW, L"", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP,
+                          kGroupTimer + static_cast<int>(k));
+            group_rows_.push_back(r);
+        }
+        theme_monitor_controls();
+    }
+    // Timers 1..(number of groups): enough for every group to have its own.
+    for (std::size_t k = 0; k < groups.size(); ++k) {
+        const GroupRow& r = group_rows_[k];
+        ::SetWindowTextW(r.monitors, group_monitors_text(groups[k]).c_str());
+        ::SendMessageW(r.timer, CB_RESETCONTENT, 0, 0);
+        const int count = std::max(static_cast<int>(groups.size()), groups[k].timer);
+        for (int t = 1; t <= count; ++t) {
+            const std::wstring text = L"Timer " + std::to_wstring(t);
+            ::SendMessageW(r.timer, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(text.c_str()));
+        }
+        ::SendMessageW(r.timer, CB_SETCURSEL, static_cast<WPARAM>(groups[k].timer - 1), 0);
+    }
+
+    const bool several = groups.size() > 1;
+    ::SetWindowTextW(together_, together_mixed() ? L"Switch all groups at the same time (custom)"
+                                                 : L"Switch all groups at the same time");
+    ::EnableWindow(together_, several);
+    ::EnableWindow(advanced_, several);
+    const bool open = panel_open();
+    ::ShowWindow(advanced_hint_, open ? SW_SHOWNA : SW_HIDE);
+    for (const GroupRow& r : group_rows_) {
+        for (HWND control : {r.name, r.monitors, r.timer_label, r.timer}) {
+            ::ShowWindow(control, open ? SW_SHOWNA : SW_HIDE);
+        }
+    }
+    fix_tab_order();
+    resize_to_fit();
+    layout();
+}
+
+void SettingsWindow::theme_monitor_controls() {
+    if (hwnd_ == nullptr) {
+        return;
+    }
+    ::SetWindowTheme(identify_, dark_ ? L"DarkMode_Explorer" : nullptr, nullptr);
+    auto combo_theme = [this](HWND combo) { ::SetWindowTheme(combo, dark_ ? L"DarkMode_CFD" : nullptr, nullptr); };
+    for (const MonitorRow& r : monitor_rows_) {
+        combo_theme(r.letter);
+    }
+    for (const GroupRow& r : group_rows_) {
+        combo_theme(r.timer);
+    }
+}
+
+void SettingsWindow::fix_tab_order() {
+    // Tab moves through the controls in z-order. Ours were created after Apply and Close, so
+    // chain them in after the last per-video control instead.
+    HWND after = only_;
+    auto next = [&after](HWND control) {
+        ::SetWindowPos(control, after, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+        after = control;
+    };
+    next(monitors_heading_);
+    next(identify_);
+    next(layout_);
+    for (const MonitorRow& r : monitor_rows_) {
+        for (HWND control : {r.name, r.where, r.video_label, r.letter}) {
+            next(control);
+        }
+    }
+    next(together_);
+    next(advanced_);
+    next(advanced_hint_);
+    for (const GroupRow& r : group_rows_) {
+        for (HWND control : {r.name, r.monitors, r.timer_label, r.timer}) {
+            next(control);
+        }
+    }
+}
+
+bool SettingsWindow::together_mixed() const {
+    return has_monitors() && timing_of(plan_groups(monitors_, settings_)) == Timing::Custom;
+}
+
+void SettingsWindow::identify() {
+    if (!identify_overlay_) {
+        identify_overlay_ = std::make_unique<IdentifyOverlay>(instance_);
+    }
+    // The letters as the window shows them (maybe not applied yet).
+    std::vector<IdentifyOverlay::Mark> marks;
+    for (const MonitorGroup& group : plan_groups(monitors_, settings_)) {
+        for (const std::size_t i : group.monitors) {
+            marks.push_back({monitors_[i].rect, monitors_[i].dpi, std::to_wstring(i + 1),
+                             L"Video " + group.letter, group_color(group.letter, true)});
+        }
+    }
+    identify_overlay_->show(marks);
+}
+
+void SettingsWindow::pick_letter(std::size_t monitor) {
+    const std::wstring letter = text_of(monitor_rows_[monitor].letter);
+    set_monitor_letter(settings_, monitors_, monitor, letter);
+    changed(L"Monitor " + std::to_wstring(monitor + 1) + L" shows Video " + letter + L".");
+    ::PostMessageW(hwnd_, kRefreshMonitorsMessage, 0, 0);
+}
+
+void SettingsWindow::pick_timer(std::size_t group) {
+    const GroupRow& r = group_rows_[group];
+    const auto timer = static_cast<int>(::SendMessageW(r.timer, CB_GETCURSEL, 0, 0)) + 1;
+    set_group_timer(settings_, monitors_, r.letter, timer);
+    changed(L"Video " + r.letter + L" switches on Timer " + std::to_wstring(timer) + L".");
+    ::PostMessageW(hwnd_, kRefreshMonitorsMessage, 0, 0);
+}
+
+void SettingsWindow::draw_static(const DRAWITEMSTRUCT& item) {
+    HDC dc = item.hDC;
+    const RECT& area = item.rcItem;
+    ::FillRect(dc, &area, background_brush_.get());
+    if (item.hwndItem == layout_) {
+        draw_layout(dc, area);
+        return;
+    }
+    // A name with a dot in its group's colour: "Monitor 2" or "Video B".
+    std::wstring letter;
+    const std::vector<MonitorGroup> groups = plan_groups(monitors_, settings_);
+    for (std::size_t i = 0; i < monitor_rows_.size(); ++i) {
+        if (monitor_rows_[i].name == item.hwndItem) {
+            for (const MonitorGroup& group : groups) {
+                if (std::find(group.monitors.begin(), group.monitors.end(), i) != group.monitors.end()) {
+                    letter = group.letter;
+                }
+            }
+        }
+    }
+    for (const GroupRow& r : group_rows_) {
+        if (r.name == item.hwndItem) {
+            letter = r.letter;
+        }
+    }
+    const int dot = scale(10);
+    const int top = (area.top + area.bottom - dot) / 2;
+    {
+        Gdiplus::Graphics g(dc);
+        smooth(g);
+        Gdiplus::SolidBrush fill(to_gdiplus(group_color(letter, dark_)));
+        g.FillEllipse(&fill, static_cast<float>(area.left + scale(1)), static_cast<float>(top),
+                      static_cast<float>(dot), static_cast<float>(dot));
+    }
+    const std::wstring text = text_of(item.hwndItem);
+    RECT text_area{area.left + scale(1) + dot + scale(8), area.top, area.right, area.bottom};
+    HGDIOBJ old_font = ::SelectObject(dc, font_.get());
+    ::SetBkMode(dc, TRANSPARENT);
+    ::SetTextColor(dc, palette_.text);
+    ::DrawTextW(dc, text.c_str(), -1, &text_area, DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_NOPREFIX);
+    ::SelectObject(dc, old_font);
+}
+
+void SettingsWindow::draw_layout(HDC dc, const RECT& area) {
+    // The monitors as Windows arranges them, each filled with a tint of its group's colour and
+    // framed in it, with its number in the middle.
+    const std::vector<MonitorGroup> groups = plan_groups(monitors_, settings_);
+    const std::vector<Rect> rects =
+        fit_layout(monitors_, area.right - area.left, area.bottom - area.top, scale(6));
+    HGDIOBJ old_font = ::SelectObject(dc, heading_font_.get());
+    ::SetBkMode(dc, TRANSPARENT);
+    for (const MonitorGroup& group : groups) {
+        const COLORREF color = group_color(group.letter, dark_);
+        for (const std::size_t i : group.monitors) {
+            if (i >= rects.size()) {
+                continue;
+            }
+            RECT r{area.left + rects[i].left, area.top + rects[i].top, area.left + rects[i].right,
+                   area.top + rects[i].bottom};
+            UniqueGdi<HBRUSH> frame(::CreateSolidBrush(color));
+            ::FillRect(dc, &r, frame.get());
+            RECT inner = r;
+            ::InflateRect(&inner, -std::max(1, scale(2)), -std::max(1, scale(2)));
+            UniqueGdi<HBRUSH> tint(::CreateSolidBrush(blend(palette_.background, color, 0.25)));
+            ::FillRect(dc, &inner, tint.get());
+            ::SetTextColor(dc, palette_.text);
+            const std::wstring text = std::to_wstring(i + 1) + L" · " + group.letter;
+            ::DrawTextW(dc, text.c_str(), -1, &inner, DT_SINGLELINE | DT_VCENTER | DT_CENTER | DT_NOPREFIX);
+        }
+    }
+    ::SelectObject(dc, old_font);
+}
+
+void SettingsWindow::draw_expander(const DRAWITEMSTRUCT& item) {
+    HDC dc = item.hDC;
+    const RECT& area = item.rcItem;
+    ::FillRect(dc, &area, background_brush_.get());
+    const bool disabled = (item.itemState & ODS_DISABLED) != 0;
+    // A triangle pointing right (closed) or down (open), then the text, in the accent colour
+    // like a link: it opens something, it does not change a setting.
+    const std::wstring text = std::wstring(advanced_open_ ? L"▾  " : L"▸  ") + text_of(item.hwndItem);
+    HGDIOBJ old_font = ::SelectObject(dc, font_.get());
+    ::SetBkMode(dc, TRANSPARENT);
+    ::SetTextColor(dc, disabled ? palette_.secondary : palette_.accent);
+    RECT text_area = area;
+    ::DrawTextW(dc, text.c_str(), -1, &text_area, DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_NOPREFIX);
+    if ((item.itemState & ODS_FOCUS) != 0 && (item.itemState & ODS_NOFOCUSRECT) == 0) {
+        RECT focus = text_area;
+        ::DrawTextW(dc, text.c_str(), -1, &focus, DT_SINGLELINE | DT_CALCRECT | DT_NOPREFIX);
+        focus.top = area.top + scale(2);
+        focus.bottom = area.bottom - scale(2);
+        ::InflateRect(&focus, scale(kFocusPad / 2), 0);
+        ::DrawFocusRect(dc, &focus);
+    }
+    ::SelectObject(dc, old_font);
+}
+
 // ---- Messages ---------------------------------------------------------------------------
 
 LRESULT SettingsWindow::on_message(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) {
@@ -1129,8 +1583,19 @@ LRESULT SettingsWindow::on_message(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lp
             COLORREF color = palette_.text;
             if (control == status_) {
                 color = status_error_ ? palette_.error : palette_.secondary;
-            } else if (control == interval_hint_ || control == version_) {
+            } else if (control == interval_hint_ || control == version_ || control == advanced_hint_) {
                 color = palette_.secondary;
+            } else {
+                for (const MonitorRow& r : monitor_rows_) {
+                    if (control == r.where) {
+                        color = palette_.secondary;
+                    }
+                }
+                for (const GroupRow& r : group_rows_) {
+                    if (control == r.monitors) {
+                        color = palette_.secondary;
+                    }
+                }
             }
             ::SetTextColor(dc, color);
             ::SetBkColor(dc, palette_.background);
@@ -1142,12 +1607,30 @@ LRESULT SettingsWindow::on_message(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lp
             ::SetBkColor(dc, palette_.field);
             return reinterpret_cast<LRESULT>(field_brush_.get());
         }
+        case WM_CTLCOLORLISTBOX: {  // the drop-down list of a combo box
+            HDC dc = reinterpret_cast<HDC>(wparam);
+            ::SetTextColor(dc, palette_.text);
+            ::SetBkColor(dc, palette_.field);
+            return reinterpret_cast<LRESULT>(field_brush_.get());
+        }
         case WM_CTLCOLORBTN:  // the corners around rounded buttons
             return reinterpret_cast<LRESULT>(background_brush_.get());
 
-        case WM_DRAWITEM:
-            draw_toggle(*reinterpret_cast<const DRAWITEMSTRUCT*>(lparam));
+        case WM_DRAWITEM: {
+            const auto& item = *reinterpret_cast<const DRAWITEMSTRUCT*>(lparam);
+            if (item.CtlType == ODT_STATIC) {
+                draw_static(item);
+            } else if (item.hwndItem == advanced_) {
+                draw_expander(item);
+            } else {
+                draw_toggle(item);
+            }
             return TRUE;
+        }
+
+        case kRefreshMonitorsMessage:
+            refresh_monitors();
+            return 0;
 
         case WM_COMMAND:
             on_command(LOWORD(wparam), HIWORD(wparam));
@@ -1193,7 +1676,8 @@ LRESULT SettingsWindow::on_message(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lp
             dpi_ = HIWORD(wparam);
             create_fonts();
             for (HWND child = ::GetWindow(hwnd, GW_CHILD); child != nullptr; child = ::GetWindow(child, GW_HWNDNEXT)) {
-                const bool heading = child == folder_heading_ || child == videos_heading_;
+                const bool heading = child == folder_heading_ || child == videos_heading_ ||
+                                     child == monitors_heading_;
                 ::SendMessageW(child, WM_SETFONT,
                                reinterpret_cast<WPARAM>(heading ? heading_font_.get() : font_.get()), FALSE);
             }
@@ -1201,6 +1685,7 @@ LRESULT SettingsWindow::on_message(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lp
             ::SetWindowPos(hwnd, nullptr, suggested->left, suggested->top, suggested->right - suggested->left,
                            suggested->bottom - suggested->top, SWP_NOZORDER | SWP_NOACTIVATE);
             layout();
+            resize_to_fit();  // the combo boxes' new font may change nothing, but be exact
             return 0;
         }
 
@@ -1216,6 +1701,11 @@ LRESULT SettingsWindow::on_message(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lp
 
         case WM_NCDESTROY:
             hwnd_ = nullptr;  // the object stays; show() creates a new window next time
+            // The rows' controls were children: they are gone with the window.
+            monitor_rows_.clear();
+            group_rows_.clear();
+            width_ = 0;
+            height_ = 0;
             break;
 
         default:

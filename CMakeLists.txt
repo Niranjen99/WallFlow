@@ -63,6 +63,7 @@ add_library(wallflow_core
   src/wallflow/rotation.cpp
   src/wallflow/monitors.cpp
   src/wallflow/groups.cpp
+  src/wallflow/monitor_form.cpp
   src/wallflow/settings.cpp
   src/wallflow/settings_form.cpp
   src/wallflow/win/log.cpp
@@ -78,6 +79,7 @@ add_library(wallflow_core
   src/wallflow/win/settings_file.cpp
   src/wallflow/win/autostart.cpp
   src/wallflow/win/theme.cpp
+  src/wallflow/win/identify_window.cpp
   src/wallflow/win/settings_window.cpp
 )
 target_include_directories(wallflow_core PUBLIC src)

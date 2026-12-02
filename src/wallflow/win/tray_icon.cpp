@@ -46,13 +46,25 @@ bool TrayIcon::show() {
     return shown_;
 }
 
-UINT TrayIcon::show_menu(bool can_skip) {
+UINT TrayIcon::show_menu(bool can_skip, const std::vector<std::wstring>& groups) {
     UniqueMenu menu(::CreatePopupMenu(), &::DestroyMenu);
     if (!menu) {
         return 0;
     }
-    ::AppendMenuW(menu.get(), MF_STRING | (can_skip ? MF_ENABLED : MF_GRAYED), kNextWallpaper,
-                  L"Next wallpaper");
+    const UINT enabled = can_skip ? MF_ENABLED : MF_GRAYED;
+    if (groups.size() > 1) {
+        // A submenu belongs to its menu once appended: DestroyMenu on the menu frees both, so
+        // the submenu is not held in a UniqueMenu of its own.
+        HMENU next = ::CreatePopupMenu();
+        ::AppendMenuW(next, MF_STRING | enabled, kNextWallpaper, L"All monitors");
+        ::AppendMenuW(next, MF_SEPARATOR, 0, nullptr);
+        for (UINT i = 0; i < groups.size(); ++i) {
+            ::AppendMenuW(next, MF_STRING | enabled, kNextGroup + i, groups[i].c_str());
+        }
+        ::AppendMenuW(menu.get(), MF_POPUP | enabled, reinterpret_cast<UINT_PTR>(next), L"Next wallpaper");
+    } else {
+        ::AppendMenuW(menu.get(), MF_STRING | enabled, kNextWallpaper, L"Next wallpaper");
+    }
     ::AppendMenuW(menu.get(), MF_STRING, kOpenSettings, L"Settings...");
     ::SetMenuDefaultItem(menu.get(), kOpenSettings, FALSE);  // bold: what a left click does
     ::AppendMenuW(menu.get(), MF_SEPARATOR, 0, nullptr);

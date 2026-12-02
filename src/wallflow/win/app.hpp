@@ -104,7 +104,10 @@ private:
     void end_preview();
     // Tray "Next wallpaper": whether it can do anything now, and doing it (every monitor).
     [[nodiscard]] bool can_skip() const;
-    void next_wallpaper();
+    // All groups, or only groups_[*group].
+    void next_wallpaper(std::optional<std::size_t> group = std::nullopt);
+    // "Monitor 2" / "Monitors 1 + 3": a group's name in the tray menu.
+    [[nodiscard]] std::wstring group_title(const Group& group) const;
     // The video to play alone (settings "only_video"), if it is set and in the folder.
     [[nodiscard]] std::optional<std::filesystem::path> only_video() const;
     // Tells the engines what comes next: nothing (only one video) or the folder's playlist.
