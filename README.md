@@ -6,7 +6,7 @@
 
 A lightweight live wallpaper app for Windows: it plays videos behind the desktop icons, rotates through a folder of videos with seamless switches, and pauses whenever a maximized or full-screen window (such as a game) covers the screen.
 
-**Status: work in progress.** WallFlow plays videos behind the desktop icons, decoded on the GPU. It loops a video (or a start-to-end part of it), or rotates through a folder, without a black frame or a seek stall at the switch, and notices videos added to or deleted from the folder. It pauses while a maximized or full-screen window covers the screen, the PC is locked or the display is off, lives in the system tray, and recovers by itself when Explorer restarts. A settings window (light or dark, following Windows) changes everything with one Apply, and the same settings live in a JSON file you can also edit by hand. See the [Roadmap](#roadmap).
+**Status: work in progress.** WallFlow plays videos behind the desktop icons, decoded on the GPU. It loops a video (or a start-to-end part of it), or rotates through a folder, without a black frame or a seek stall at the switch, and notices videos added to or deleted from the folder. With several monitors, each one plays its own video, or monitors share one video in sync, with any mix of resolutions and scaling. It pauses while a maximized or full-screen window covers the screen (per monitor), the PC is locked or the display is off, lives in the system tray, and recovers by itself when Explorer restarts. A settings window (light or dark, following Windows) changes everything with one Apply, and the same settings live in a JSON file you can also edit by hand. See the [Roadmap](#roadmap).
 
 **Tech stack:** C++20, Win32 API, libmpv (FFmpeg, Direct3D 11), nlohmann/json, MSVC, CMake, GoogleTest, GitHub Actions.
 
@@ -15,7 +15,7 @@ A lightweight live wallpaper app for Windows: it plays videos behind the desktop
 Get the zip from the [latest release](https://github.com/Niranjen99/WallFlow/releases/latest), unzip it anywhere and run `wallflow.exe`. Nothing is installed.
 
 - Needs Windows 10 or 11, 64-bit, and a graphics driver (any current NVIDIA, AMD or Intel driver; libmpv needs the `vulkan-1.dll` those drivers install).
-- WallFlow lives in the system tray. Click its icon to open the settings. Right-click it for **Next wallpaper** (skip to the next video of the folder now), **Settings...** and **Quit WallFlow**, which gives you your normal wallpaper back.
+- WallFlow lives in the system tray. Click its icon to open the settings. Right-click it for **Next wallpaper** (skip to the next video of the folder now; with several monitors a submenu: all monitors, or one video group), **Settings...** and **Quit WallFlow**, which gives you your normal wallpaper back.
 - The settings window and the tray menu follow the Windows light or dark app theme, and switch live when you change it.
 
 ## Settings
@@ -33,6 +33,18 @@ Volume and mute are heard as soon as you change them (closing without Apply puts
 **Preview** shows the selected video on the desktop right away, with the loop and decoding you set but have not applied yet. The folder rotation stops while you look; **Apply** or closing the window brings it back.
 
 **Compatible decoding** (per video): turn it on for a video that shows blocks of wrong colours. See [A driver bug: corrupted blocks at the bottom](#a-driver-bug-corrupted-blocks-at-the-bottom).
+
+### Several monitors
+
+| Dark | Light |
+|---|---|
+| ![Settings window with three monitors, dark](docs/settings-monitors-dark.png) | ![Settings window with three monitors, light](docs/settings-monitors-light.png) |
+
+With two or more monitors the window gets a **Monitors** column (with one monitor it stays exactly as it was). Each monitor has a **Video** letter: monitors with the same letter show the same video, in step; by default every monitor has its own letter, so its own video. The picture shows the monitors as Windows arranges them, coloured by letter, and **Identify** shows each monitor's number on that monitor for 3 seconds.
+
+**Switch all groups at the same time** is off by default: the switches of the groups are spread over the duration (with 3 groups and 5 minutes, one switches every 100 seconds), because switching all at once loads several videos at the same moment and uses more CPU, GPU and memory at once (the tooltip says so). **Advanced timing** gives each group a timer: groups on the same timer switch together, different timers are spread out; a mix shows the switch as *custom*.
+
+A monitor covered by a maximized window pauses alone. When it is uncovered, it catches up with the other monitors of its group: it jumps ahead of them by half a second, waits, and starts when they get there (measured: back in step within 17 ms, about one frame).
 
 The window writes `%APPDATA%\WallFlow\settings.json`, which you can also edit by hand (the open window follows). Saving from the window rewrites the file, so `//` comments in it are lost.
 
@@ -65,6 +77,9 @@ The first start creates `%APPDATA%\WallFlow\settings.json`. Save it and WallFlow
 | `start_with_windows` | Start when you log in (current user only, no admin rights). | `false` |
 | `only_video` | File name of the one video to play, looping, with no rotation. Ignored if that file is not in the folder. | not set: rotate |
 | `videos` | Per-video settings by file name: loop `start`, `end` or both, as seconds (`90`) or text (`"1:30"`); `compatible_decoding` decodes the video with Vulkan instead of DirectX. | whole video, DirectX |
+| `monitors` | Video letter per monitor, by Windows' device id (the settings window writes it). Only monitors that differ from the default are needed. | each monitor its own letter |
+| `switch_together` | `true`: all groups switch at the same moment. `false`: spread over the duration. | `false` |
+| `timers` | Advanced timing: a timer number (1 to 26) per letter, e.g. `{ "A": 1, "B": 1 }`. | each group its own |
 | `lock_screen_picture` | Reserved for the lock screen feature (not active yet). | `false` |
 
 Times can be `90`, `"1:30"` or `"1:02:03.5"`. `//` comments are allowed.
@@ -107,6 +122,9 @@ src/
     settings         settings.json: parse, validate, write (unit tested)
     settings_form    what the settings window's fields mean: times, loops, list rows (unit tested)
     rotation         when to switch and when to preload, on a fake clock in tests (unit tested)
+    monitors         the monitor list: display order, stable ids, what changed (unit tested)
+    groups           which monitors share a video, and each group's switch timing (unit tested)
+    monitor_form     what the Monitors section shows and how an edit changes the settings (unit tested)
     win/             Win32 code: desktop attachment, wallpaper window, tray icon, window
                      events, libmpv player, two-player video engine, folder watcher,
                      settings file, settings window, autostart, theme, app
@@ -180,6 +198,15 @@ Folder rotation uses the same swap, with the next video in the waiting player.
 - **Tooltips on disabled switches.** The per-video switches are disabled until a video is picked, and a disabled control gets no mouse messages (they go to the window below it). So each has two tooltip tools: the control itself, and its rectangle on the settings window, updated in the layout.
 - **Time fields filter input.** A subclass drops typed characters a time cannot contain (`WM_CHAR`) and checks pastes (`WM_PASTE`, which skips `WM_CHAR`). A paste with a wrong character is refused, not filtered: dropping the `.` from `4.5` would paste `45`.
 - **A bug found while testing.** Quitting from the tray while the folder picker was open left WallFlow running with no windows. The picker runs its own message loop, which swallowed the `WM_QUIT` that ends the main loop. Now quitting closes the picker (`IFileDialog::Close`), and the main loop also stops on a flag set when the controller window is destroyed, so a swallowed `WM_QUIT` can't leave it waiting forever.
+
+## How multiple monitors work
+
+- **One engine per group.** A group is the monitors with one Video letter. Its engine has one window and one mpv player per monitor (two while switching), each placed on its monitor in real pixels (the process is per-monitor DPI aware, so a 2560x1440 monitor at 125% gets 2560x1440 pixels). Monitors are matched by Windows' device id, which stays the same when a monitor is unplugged and plugged back in.
+- **Same video, same frame, without a shared clock.** Each mpv player has its own clock. The players of a group load paused and start in one go, and swap together at a loop end or a switch. A covered monitor pauses alone; when it is uncovered, its player seeks to where the others will be in half a second (an exact seek takes an unknown time, so seeking to "now" always lands behind), waits, and starts when they get there; if the seek was too slow it tries 1, 2, then 4 seconds ahead. Measured: back in step within 17 ms. A screen capture compare of two monitors on one letter differed less than the same monitor half a second later.
+- **Spread switching.** Group timers are offset by an equal share of the duration, so with 3 groups the switches never stack up. Measured with a 30 s duration: switches exactly 10.0 s apart; with **Switch all groups at the same time**, within 4 ms of each other.
+- **A race with Explorer.** When a monitor is added or removed, Explorer moves its desktop window about 0.35 s *after* Windows reports the change, sometimes in the middle of WallFlow placing its windows, which left a video off-screen. WallFlow now watches the desktop window's position changes for 5 seconds after a display change (event hook, no polling) and puts any misplaced video back.
+- **Duplicate mode** (Win+P): Windows reports one screen, so one video plays; back to Extend, every monitor gets its own video again. A bug found in that check: after Extend both monitors briefly showed the same video, because the playlist's first video was handed out without checking it against the video a rebuilt group carried over.
+- **One monitor stays the same.** Checked by capturing the settings window of the old and the new version and comparing every pixel (0 differ), and by measuring CPU and memory against the previous release (1.23% vs 1.09% CPU, 509 vs 501 MB, one run each).
 
 ## A bug found by a user: the NVIDIA overlay
 
@@ -261,6 +288,7 @@ Set `WALLFLOW_LOG` to a file path before starting WallFlow and it logs what it d
 - [x] Settings window (follows the Windows light/dark theme live)
 - [x] Preview a video before applying; per-video compatible decoding for GPU driver bugs
 - [x] Play only one video; live volume and mute
+- [x] Several monitors: own or shared video per monitor, per-monitor pause, spread or shared switch timing
 - [ ] Lock screen picture that matches the wallpaper
 - [ ] Measured results: memory, CPU and GPU use, switch gap
 

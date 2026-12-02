@@ -487,7 +487,18 @@ void App::start_players() {
             return;  // nothing to play: the normal wallpaper stays
         }
     }
-    std::vector<std::filesystem::path> taken;  // given to a group in this loop
+    // Given to a group in this loop, or kept by a rebuilt group (reserved up front, so another
+    // group does not get it as `first`: after Duplicate -> Extend both groups are new and the
+    // playlist's first video can be the one a letter carries over).
+    std::vector<std::filesystem::path> taken;
+    for (const auto& group : groups_) {
+        if (const auto kept = carry_over_.find(group->letter); !group->playing && kept != carry_over_.end()) {
+            taken.push_back(kept->second.file);
+        }
+    }
+    if (first && std::find(taken.begin(), taken.end(), first->file) != taken.end()) {
+        first.reset();  // already on a monitor: the next group picks another one below
+    }
     for (const auto& group : groups_) {
         if (group->playing) {
             continue;
