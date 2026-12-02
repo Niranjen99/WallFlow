@@ -144,3 +144,13 @@ TEST(Rotation, CanSkipNeedsRotationAndAnotherVideo) {
     EXPECT_FALSE(Rotation::can_skip(true, 0));
     EXPECT_FALSE(Rotation::can_skip(false, 5));  // preview, "play only this video", one file
 }
+
+TEST(Rotation, ADelayMovesTheFirstSwitchLater) {
+    Rotation rotation(60.0);
+    rotation.start_video(0, false, 30);  // second of two timers: half an interval later
+    EXPECT_FALSE(rotation.switch_at_loop_end(50, 10));  // 60 s played would be due without it
+    EXPECT_TRUE(rotation.switch_at_loop_end(80, 10));   // 90 s = interval + delay
+    EXPECT_EQ(rotation.switch_before_loop_end(0, 200, 200), 90.0);
+    rotation.start_video(90, false);  // the next video: no delay
+    EXPECT_TRUE(rotation.switch_at_loop_end(140, 10));
+}

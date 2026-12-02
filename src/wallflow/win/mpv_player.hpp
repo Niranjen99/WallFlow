@@ -51,6 +51,10 @@ public:
     // player that reached the end stays paused on the start frame until set_paused(false).
     void rewind();
 
+    // Goes to `seconds` in the file (exact seek), keeping the pause state; ready() is false
+    // until that frame is on screen. Used to bring one monitor of a group back in step.
+    void seek(double seconds);
+
     // Pauses or resumes playback. While paused mpv decodes nothing; the last frame stays shown.
     void set_paused(bool paused);
 

@@ -2,11 +2,13 @@
 
 #include <windows.h>
 
+#include <map>
 #include <memory>
 #include <optional>
 #include <vector>
 
 #include "wallflow/command_line.hpp"
+#include "wallflow/groups.hpp"
 #include "wallflow/monitors.hpp"
 #include "wallflow/playlist.hpp"
 #include "wallflow/settings.hpp"
@@ -42,28 +44,34 @@ private:
     friend LRESULT CALLBACK window_proc(HWND, UINT, WPARAM, LPARAM);
     LRESULT on_message(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam);
 
-    // One monitor and the engine that plays on it (two wallpaper windows and players).
-    // Owned through unique_ptr so its address stays the same when the list changes: the
-    // engine's "next video" function points back at its Screen.
-    struct Screen {
-        MonitorInfo monitor;
-        UINT_PTR preload_timer = 0;  // WM_TIMER id of this engine's preload / switch timer
+    // Monitors with the same Video letter and the engine that plays their video (one window
+    // and player per monitor, in sync). Owned through unique_ptr so its address stays the same
+    // when the list changes: the engine's "next video" function points back at its Group.
+    struct Group {
+        std::wstring letter;
+        std::vector<MonitorInfo> monitors;  // in display order
+        double offset = 0;  // its first switch comes offset x interval later (plan_groups)
+        UINT_PTR preload_timer = 0;  // WM_TIMER ids of this engine's timers
+        UINT_PTR sync_timer = 0;
         std::unique_ptr<VideoEngine> engine;
-        bool playing = false;   // play() was called
-        bool covered = false;   // a maximized or full-screen window covers this monitor
-        bool paused = false;    // what was last sent to the engine
+        bool playing = false;  // play() was called
+        bool paused = false;   // what was last sent to the engine (set_paused)
+        std::vector<bool> covered;  // per monitor: a maximized or full-screen window covers it
         std::optional<VideoSource> before_preview;  // what played when a preview started
+
+        [[nodiscard]] std::vector<Rect> areas() const;
+        [[nodiscard]] bool all_covered() const;
     };
 
-    // (Re)creates one engine per monitor and attaches them; retries on a timer if the desktop
+    // (Re)creates one engine per group and attaches them; retries on a timer if the desktop
     // is not ready yet (e.g. right after Explorer restarts).
     void start_wallpaper();
     void try_attach();
     void quit();
-    // Starts every screen that is not playing yet. If none plays, the folder is read again
+    // Starts every group that is not playing yet. If none plays, the folder is read again
     // (new playlist) first.
     void start_players();
-    void start_player(Screen& screen, const VideoSource& video);
+    void start_player(Group& group, const VideoSource& video);
     void rescan_folder();
 
     // Where the videos come from: the command line if it names a video or folder, else the
@@ -75,12 +83,12 @@ private:
     // (Re)builds the playlist and the folder watcher for folder(). Returns the first video.
     std::optional<VideoSource> open_folder();
     // The next video of the playlist that no monitor shows (or is about to show) and that is
-    // not in `avoid`. For `screen` (its rotation): nothing if all videos are on screen, so it
-    // keeps its own. With no screen, or for a screen that shows nothing yet: a video that is
+    // not in `avoid`. For `group` (its rotation): nothing if all videos are on screen, so it
+    // keeps its own. With no group, or for a group that shows nothing yet: a video that is
     // already on another monitor if there is no other (more monitors than videos).
-    std::optional<VideoSource> pick_video(const Screen* screen,
+    std::optional<VideoSource> pick_video(const Group* group,
                                           std::vector<std::filesystem::path> avoid);
-    VideoEngine::NextVideo next_video_function(Screen* screen);
+    VideoEngine::NextVideo next_video_function(Group* group);
     // The folder, shuffle or "only" video changed: every monitor switches to the new playlist.
     void restart_from_folder();
 
@@ -121,20 +129,26 @@ private:
     void check_stacking_now();
     // Lists the monitors again and logs what changed (all of them the first time).
     void update_monitors();
-    // Monitors added, removed or moved: one engine per monitor again (matched by id, so a
-    // monitor that stays keeps its video), then attach all of them.
+    // Monitors added, removed or moved: groups again, then attach all of them.
     void on_display_change();
+    // One group per Video letter for the monitors now (plan_groups). A group with the same
+    // letter and the same monitors keeps its engine and what it plays; others are new.
+    // Returns true if a group was added or removed (then the caller attaches again).
+    bool rebuild_groups();
     // Puts every engine whose windows are not exactly on its monitor there again. Needed
     // because Explorer moves the desktop window (and our windows inside it) AFTER a display
     // change, sometimes while we are attaching (a monitor added on the left: 2026-12-02).
     void check_placement(const wchar_t* reason);
 
     [[nodiscard]] std::vector<MonitorInfo> screen_monitors() const;
-    std::unique_ptr<Screen> make_screen(const MonitorInfo& monitor);
+    std::unique_ptr<Group> make_group(const MonitorGroup& plan,
+                                      const std::vector<MonitorInfo>& monitors);
     // "monitor 2: " in front of each engine's log lines, or nothing with one monitor.
     void relabel();
     // "monitor" with one monitor, "monitor 2" with several: for log lines.
-    [[nodiscard]] std::wstring screen_name(const Screen& screen) const;
+    [[nodiscard]] std::wstring monitor_name(const MonitorInfo& monitor) const;
+    // "" with one group, else "monitor 2: " / "monitors 1+3: ": log prefix for a group.
+    [[nodiscard]] std::wstring group_label(const Group& group) const;
     [[nodiscard]] bool any_playing() const;
     [[nodiscard]] bool all_alive() const;
 
@@ -143,8 +157,11 @@ private:
     UINT taskbar_created_ = 0;  // message number Windows assigns to "TaskbarCreated"
     CommandLine start_;
     std::unique_ptr<TrayIcon> tray_;
-    std::vector<std::unique_ptr<Screen>> screens_;  // in display order (monitor 1, 2, ...)
-    // Preload timer id for the next Screen: 100, 101, ... (the app's own timers are 1-7).
+    std::vector<std::unique_ptr<Group>> groups_;  // sorted by letter
+    // A group rebuilt with other monitors (a letter changed) goes on with the video its
+    // letter played before, instead of jumping to a new one. Used once by start_players().
+    std::map<std::wstring, VideoSource> carry_over_;
+    // Timer ids for the next Group: 100, 101, ... (the app's own timers are 1-9).
     UINT_PTR next_timer_id_ = 100;
     std::unique_ptr<Playlist> playlist_;  // with --folder
     std::vector<MonitorInfo> monitors_;   // as last listed (start, display changes)
@@ -155,7 +172,7 @@ private:
     std::unique_ptr<FolderWatcher> settings_watcher_;
     std::unique_ptr<SettingsWindow> settings_window_;  // created the first time it is opened
     int attach_attempts_ = 0;
-    bool attached_ = false;  // the last attach of all screens succeeded
+    bool attached_ = false;  // the last attach of all groups succeeded
     bool quitting_ = false;  // the controller window is gone: leave the message loop
     bool previewing_ = false;
     bool only_active_ = false;  // playing only_video(), with no rotation

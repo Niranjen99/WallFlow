@@ -4,8 +4,8 @@
 
 namespace wallflow {
 
-void Rotation::start_video(double now, bool paused) {
-    played_before_ = 0;
+void Rotation::start_video(double now, bool paused, double delay) {
+    played_before_ = -std::max(0.0, delay);
     playing_since_.reset();
     if (!paused) {
         playing_since_ = now;

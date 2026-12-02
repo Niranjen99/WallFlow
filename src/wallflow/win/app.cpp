@@ -32,7 +32,7 @@ constexpr UINT kAttachRetryMs = 500;
 // 60 seconds: when WallFlow starts with Windows, Explorer may still be busy logging in.
 constexpr int kMaxAttachAttempts = 120;
 constexpr UINT_PTR kCoverageTimer = 2;
-// Timer 3 was the single engine's preload timer; each Screen now has its own (100, 101, ...).
+// Timer 3 was the single engine's preload timer; each Group now has its own (100, 101, ...).
 constexpr UINT_PTR kFolderTimer = 4;
 // Copying a video into the folder sends many change events. Rescan once, this long after the
 // last one.
@@ -158,42 +158,81 @@ std::vector<MonitorInfo> App::screen_monitors() const {
     return {primary};
 }
 
-std::unique_ptr<App::Screen> App::make_screen(const MonitorInfo& monitor) {
-    auto screen = std::make_unique<Screen>();
-    screen->monitor = monitor;
-    screen->preload_timer = next_timer_id_++;
-    screen->engine =
-        std::make_unique<VideoEngine>(instance_, hwnd_, kPlayerMessage, screen->preload_timer);
-    return screen;
-}
-
-void App::relabel() {
-    for (std::size_t i = 0; i < screens_.size(); ++i) {
-        screens_[i]->engine->set_label(
-            screens_.size() > 1 ? L"monitor " + std::to_wstring(i + 1) + L": " : std::wstring());
+std::vector<Rect> App::Group::areas() const {
+    std::vector<Rect> result;
+    for (const MonitorInfo& monitor : monitors) {
+        result.push_back(monitor.rect);
     }
+    return result;
 }
 
-std::wstring App::screen_name(const Screen& screen) const {
-    if (screens_.size() <= 1) {
+bool App::Group::all_covered() const {
+    return std::all_of(covered.begin(), covered.end(), [](bool c) { return c; });
+}
+
+std::unique_ptr<App::Group> App::make_group(const MonitorGroup& plan,
+                                            const std::vector<MonitorInfo>& monitors) {
+    auto group = std::make_unique<Group>();
+    group->letter = plan.letter;
+    for (const std::size_t index : plan.monitors) {
+        group->monitors.push_back(monitors[index]);
+    }
+    group->offset = plan.offset;
+    group->covered.assign(group->monitors.size(), false);
+    group->preload_timer = next_timer_id_++;
+    group->sync_timer = next_timer_id_++;
+    group->engine = std::make_unique<VideoEngine>(instance_, hwnd_, kPlayerMessage,
+                                                  group->preload_timer, group->sync_timer,
+                                                  group->monitors.size());
+    return group;
+}
+
+std::wstring App::monitor_name(const MonitorInfo& monitor) const {
+    const std::vector<MonitorInfo> all = screen_monitors();
+    if (all.size() <= 1) {
         return L"monitor";
     }
-    for (std::size_t i = 0; i < screens_.size(); ++i) {
-        if (screens_[i].get() == &screen) {
+    for (std::size_t i = 0; i < all.size(); ++i) {
+        if (all[i].id == monitor.id) {
             return L"monitor " + std::to_wstring(i + 1);
         }
     }
     return L"monitor";
 }
 
+std::wstring App::group_label(const Group& group) const {
+    if (groups_.size() <= 1 && screen_monitors().size() <= 1) {
+        return {};
+    }
+    std::wstring numbers;
+    for (const MonitorInfo& monitor : group.monitors) {
+        const std::wstring name = monitor_name(monitor);  // "monitor 2"
+        const auto space = name.find(L' ');
+        numbers += (numbers.empty() ? L"" : L"+") +
+                   (space == std::wstring::npos ? name : name.substr(space + 1));
+    }
+    return (group.monitors.size() > 1 ? L"monitors " : L"monitor ") + numbers + L": ";
+}
+
+void App::relabel() {
+    for (const auto& group : groups_) {
+        group->engine->set_label(group_label(*group));
+        std::vector<std::wstring> names;
+        for (const MonitorInfo& monitor : group->monitors) {
+            names.push_back(monitor_name(monitor));
+        }
+        group->engine->set_output_names(std::move(names));
+    }
+}
+
 bool App::any_playing() const {
-    return std::any_of(screens_.begin(), screens_.end(),
-                       [](const auto& screen) { return screen->playing; });
+    return std::any_of(groups_.begin(), groups_.end(),
+                       [](const auto& group) { return group->playing; });
 }
 
 bool App::all_alive() const {
-    return !screens_.empty() && std::all_of(screens_.begin(), screens_.end(), [](const auto& s) {
-        return s->engine->alive();
+    return !groups_.empty() && std::all_of(groups_.begin(), groups_.end(), [](const auto& g) {
+        return g->engine->alive();
     });
 }
 
@@ -201,7 +240,7 @@ App::~App() {
     // The controller window is a raw HWND, so it is destroyed by hand, after everything that
     // still uses it.
     settings_window_.reset();
-    screens_.clear();
+    groups_.clear();
     tray_.reset();
     if (hwnd_ != nullptr) {
         ::DestroyWindow(hwnd_);
@@ -229,22 +268,65 @@ void App::start_wallpaper() {
     ::KillTimer(hwnd_, kAttachTimer);
     attached_ = false;
     // After an Explorer restart the old windows are usually already gone.
-    screens_.clear();
-    for (const MonitorInfo& monitor : screen_monitors()) {
-        screens_.push_back(make_screen(monitor));
+    groups_.clear();
+    rebuild_groups();
+    attach_attempts_ = 0;
+    try_attach();
+}
+
+bool App::rebuild_groups() {
+    const std::vector<MonitorInfo> monitors = screen_monitors();
+    const std::vector<MonitorGroup> plan = plan_groups(monitors, settings_);
+    // A group that stays (same letter, same monitors) keeps its engine; the rest of `old` is
+    // destroyed at the end of this function (its windows go, Progman repaints).
+    std::vector<std::unique_ptr<Group>> old = std::move(groups_);
+    groups_.clear();  // a moved-from vector is valid but unspecified: make it empty
+    bool changed = false;
+    carry_over_.clear();
+    for (const auto& group : old) {
+        if (group->playing && !previewing_) {
+            if (const auto video = group->engine->current()) {
+                carry_over_[group->letter] = *video;
+            }
+        }
     }
+    for (const MonitorGroup& planned : plan) {
+        const auto same = std::find_if(old.begin(), old.end(), [&](const auto& group) {
+            if (!group || group->letter != planned.letter ||
+                group->monitors.size() != planned.monitors.size()) {
+                return false;
+            }
+            for (std::size_t i = 0; i < planned.monitors.size(); ++i) {
+                if (group->monitors[i].id != monitors[planned.monitors[i]].id) {
+                    return false;
+                }
+            }
+            return true;
+        });
+        if (same != old.end()) {
+            Group& kept = **same;
+            for (std::size_t i = 0; i < planned.monitors.size(); ++i) {
+                kept.monitors[i] = monitors[planned.monitors[i]];  // new position, size, scaling
+            }
+            kept.offset = planned.offset;
+            groups_.push_back(std::move(*same));  // leaves a nullptr in `old`
+        } else {
+            groups_.push_back(make_group(planned, monitors));
+            changed = true;
+        }
+    }
+    changed = changed || std::any_of(old.begin(), old.end(), [](const auto& g) { return g != nullptr; });
     relabel();
     apply_audio(settings_.mute, settings_.volume);
     check_coverage();  // something may already be maximized: then it starts paused
-    attach_attempts_ = 0;
-    try_attach();
+    return changed;
 }
 
 void App::try_attach() {
     ++attach_attempts_;
     std::optional<DesktopLayout> layout;
-    for (const auto& screen : screens_) {
-        layout = screen->engine->attach(screen->monitor.rect);
+    for (const auto& group : groups_) {
+        layout = group->engine->attach(group->areas());
         if (!layout) {
             break;
         }
@@ -252,11 +334,13 @@ void App::try_attach() {
     if (layout) {
         ::KillTimer(hwnd_, kAttachTimer);
         attached_ = true;
+        const std::size_t monitors = screen_monitors().size();
         log(std::wstring(L"attached behind the icons (") +
             (*layout == DesktopLayout::Modern ? L"modern" : L"classic") + L" layout), attempt " +
             std::to_wstring(attach_attempts_) +
-            (screens_.size() > 1 ? L", " + std::to_wstring(screens_.size()) + L" monitors"
-                                 : std::wstring()));
+            (monitors > 1 ? L", " + std::to_wstring(monitors) + L" monitors in " +
+                                std::to_wstring(groups_.size()) + L" groups"
+                          : std::wstring()));
         start_players();
         return;
     }
@@ -300,12 +384,12 @@ void App::apply_rotation() {
         return;  // a single video from the command line never rotates
     }
     only_active_ = only_video().has_value();
-    for (const auto& screen : screens_) {
-        screen->engine->set_wait_for_loop_end(settings_.wait_for_loop_end);
+    for (const auto& group : groups_) {
+        group->engine->set_wait_for_loop_end(settings_.wait_for_loop_end);
         if (only_active_) {
-            screen->engine->set_rotation(std::nullopt, {});  // loop the one video forever
+            group->engine->set_rotation(std::nullopt, {});  // loop the one video forever
         } else {
-            screen->engine->set_rotation(interval(), next_video_function(screen.get()));
+            group->engine->set_rotation(interval(), next_video_function(group.get()));
         }
     }
 }
@@ -353,15 +437,15 @@ std::optional<VideoSource> App::open_folder() {
     return std::nullopt;
 }
 
-std::optional<VideoSource> App::pick_video(const Screen* screen,
+std::optional<VideoSource> App::pick_video(const Group* group,
                                            std::vector<std::filesystem::path> avoid) {
     if (!playlist_) {
         return std::nullopt;
     }
-    if (screen != nullptr) {
-        // What every monitor shows or is about to show, this one included (its own video is
+    if (group != nullptr) {
+        // What every group shows or is about to show, this one included (its own video is
         // what it switches away from).
-        for (const auto& other : screens_) {
+        for (const auto& other : groups_) {
             for (const auto& video : {other->engine->current(), other->engine->coming()}) {
                 if (video) {
                     avoid.push_back(video->file);
@@ -372,10 +456,10 @@ std::optional<VideoSource> App::pick_video(const Screen* screen,
     if (const auto video = playlist_->next_avoiding(avoid)) {
         return source_for(*video);
     }
-    if (screen != nullptr && screen->engine->current()) {
+    if (group != nullptr && group->engine->current()) {
         return std::nullopt;  // all videos are on screen: keep looping this one
     }
-    // A monitor with nothing yet, and fewer videos than monitors: show one twice rather than
+    // A group with nothing yet, and fewer videos than groups: show one twice rather than
     // leave the monitor empty.
     if (const auto video = playlist_->next()) {
         return source_for(*video);
@@ -383,12 +467,12 @@ std::optional<VideoSource> App::pick_video(const Screen* screen,
     return std::nullopt;
 }
 
-VideoEngine::NextVideo App::next_video_function(Screen* screen) {
-    // The engine calls this when it is time for the next video. `this` and `screen` outlive
-    // the engine (the Screen owns the engine, App owns the Screen), it is only called on the
+VideoEngine::NextVideo App::next_video_function(Group* group) {
+    // The engine calls this when it is time for the next video. `this` and `group` outlive
+    // the engine (the Group owns the engine, App owns the Group), it is only called on the
     // UI thread, and it reads playlist_ at call time, so it keeps working when the playlist is
     // rebuilt.
-    return [this, screen]() { return pick_video(screen, {}); };
+    return [this, group]() { return pick_video(group, {}); };
 }
 
 void App::start_players() {
@@ -400,9 +484,9 @@ void App::start_players() {
             return;  // nothing to play: the normal wallpaper stays
         }
     }
-    std::vector<std::filesystem::path> taken;  // given to a monitor in this loop
-    for (const auto& screen : screens_) {
-        if (screen->playing) {
+    std::vector<std::filesystem::path> taken;  // given to a group in this loop
+    for (const auto& group : groups_) {
+        if (group->playing) {
             continue;
         }
         std::optional<VideoSource> video;
@@ -412,33 +496,40 @@ void App::start_players() {
             if (const auto only = only_video()) {
                 video = source_for(*only);
             }
+        } else if (const auto kept = carry_over_.find(group->letter); kept != carry_over_.end()) {
+            video = kept->second;  // its letter played this before it was rebuilt
         } else if (first) {
             video = std::exchange(first, std::nullopt);
         } else {
-            video = pick_video(screen.get(), taken);
+            video = pick_video(group.get(), taken);
         }
         if (video) {
             taken.push_back(video->file);
-            start_player(*screen, *video);
+            start_player(*group, *video);
         }
     }
+    carry_over_.clear();
 }
 
-void App::start_player(Screen& screen, const VideoSource& video) {
+void App::start_player(Group& group, const VideoSource& video) {
     VideoEngine::NextVideo next;  // empty = no rotation: loop the one video
     if (start_.video.empty() && !only_active_) {
-        next = next_video_function(&screen);
+        next = next_video_function(&group);
     }
     try {
         // If it should be paused right now (e.g. Explorer restarted while a game runs), it
         // loads paused: the first frame is shown, nothing more is decoded.
-        screen.paused = screen.covered || locked_ || display_off_;
-        screen.engine->set_wait_for_loop_end(settings_.wait_for_loop_end);
-        screen.engine->play(video, screen.paused, interval(), std::move(next));
-        screen.playing = true;
+        group.paused = group.all_covered() || locked_ || display_off_;
+        group.engine->set_wait_for_loop_end(settings_.wait_for_loop_end);
+        for (std::size_t i = 0; i < group.covered.size(); ++i) {
+            group.engine->set_covered(i, group.covered[i]);
+        }
+        group.engine->play(video, group.paused, interval(), std::move(next),
+                           group.offset * interval());
+        group.playing = true;
     } catch (const std::exception& e) {
         // Keep the engine (its windows stay invisible): an Explorer restart tries again.
-        log(screen_name(screen) + L": player failed: " + to_wide(e.what()));
+        log(group_label(group) + L"player failed: " + to_wide(e.what()));
     }
 }
 
@@ -449,8 +540,8 @@ void App::restart_from_folder() {
     }
     apply_rotation();
     std::vector<std::filesystem::path> taken;
-    for (const auto& screen : screens_) {
-        if (!screen->playing) {
+    for (const auto& group : groups_) {
+        if (!group->playing) {
             continue;
         }
         // Not avoiding what the monitors show now: that is the old playlist.
@@ -458,10 +549,10 @@ void App::restart_from_folder() {
             only_active_ || taken.empty() ? first : pick_video(nullptr, taken);
         if (video) {
             taken.push_back(video->file);
-            screen->engine->switch_now(*video);
+            group->engine->switch_now(*video);
         }
     }
-    start_players();  // a monitor that had nothing to play may have something now
+    start_players();  // a group that had nothing to play may have something now
 }
 
 void App::rescan_folder() {
@@ -485,23 +576,23 @@ void App::rescan_folder() {
     }
     // Loading may have stopped after failures (e.g. the last other video was deleted): a new
     // file in the folder may fix that.
-    for (const auto& screen : screens_) {
-        if (screen->playing) {
-            screen->engine->retry();
+    for (const auto& group : groups_) {
+        if (group->playing) {
+            group->engine->retry();
         }
     }
     // The "only" video was added to or deleted from the folder: play it, or rotate again.
     if (!previewing_ && only_video().has_value() != only_active_) {
         apply_rotation();
         if (const auto only = only_video()) {
-            for (const auto& screen : screens_) {
-                if (screen->playing) {
-                    screen->engine->switch_now(*source_for(*only));
+            for (const auto& group : groups_) {
+                if (group->playing) {
+                    group->engine->switch_now(*source_for(*only));
                 }
             }
         }
     }
-    start_players();  // a monitor that had nothing to play (more monitors than videos)
+    start_players();  // a group that had nothing to play (more groups than videos)
 }
 
 void App::load_settings() {
@@ -538,7 +629,24 @@ void App::apply_settings(const Settings& changed) {
     if (settings_window_) {
         settings_window_->update(settings_);  // e.g. settings.json edited by hand
     }
-    if (command_line_decides() || screens_.empty()) {
+    if (groups_.empty()) {
+        return;  // still starting: start_wallpaper() reads the new settings
+    }
+    // Which monitors share a video, and when they switch. Applies with the command line too.
+    if (old.monitor_videos != changed.monitor_videos ||
+        old.switch_together != changed.switch_together ||
+        old.video_timers != changed.video_timers) {
+        if (rebuild_groups()) {
+            log(L"monitor groups changed");
+            attach_attempts_ = 0;
+            try_attach();  // attaches the new groups and starts them
+        }
+        // Spread the switches again from now, with the new timers.
+        for (const auto& group : groups_) {
+            group->engine->restart_clock(group->offset * interval());
+        }
+    }
+    if (command_line_decides()) {
         return;  // the command line decides what plays
     }
 
@@ -557,14 +665,14 @@ void App::apply_settings(const Settings& changed) {
     }
     if (old.loops != changed.loops || old.compatible_decoding != changed.compatible_decoding) {
         // A new loop range or decoder for a video on screen applies right away (seamlessly).
-        for (const auto& screen : screens_) {
-            if (!screen->playing) {
+        for (const auto& group : groups_) {
+            if (!group->playing) {
                 continue;
             }
-            if (const auto now_playing = screen->engine->current()) {
+            if (const auto now_playing = group->engine->current()) {
                 const auto wanted = source_for(now_playing->file);
                 if (wanted && *wanted != *now_playing) {
-                    screen->engine->switch_now(*wanted);
+                    group->engine->switch_now(*wanted);
                 }
             }
         }
@@ -587,8 +695,15 @@ void App::apply_general_settings() {
 }
 
 void App::apply_audio(bool muted, int volume) {
-    for (const auto& screen : screens_) {
-        screen->engine->set_audio(muted || !screen->monitor.primary, volume);
+    // Sound only from the main monitor (one output of one group).
+    for (const auto& group : groups_) {
+        std::optional<std::size_t> audio_output;
+        for (std::size_t i = 0; i < group->monitors.size(); ++i) {
+            if (group->monitors[i].primary) {
+                audio_output = i;
+            }
+        }
+        group->engine->set_audio(muted, volume, audio_output);
     }
 }
 
@@ -613,23 +728,23 @@ void App::preview(const VideoSource& video) {
     if (!any_playing()) {
         // Nothing was playing (no folder yet): play the preview alone. end_preview() rebuilds
         // the wallpaper, which then plays whatever the settings say (maybe nothing).
-        for (const auto& screen : screens_) {
-            screen->paused = screen->covered || locked_ || display_off_;
-            screen->engine->play(video, screen->paused, std::nullopt, {});
-            screen->playing = true;
+        for (const auto& group : groups_) {
+            group->paused = group->all_covered() || locked_ || display_off_;
+            group->engine->play(video, group->paused, std::nullopt, {});
+            group->playing = true;
         }
         previewing_ = true;
         return;
     }
-    for (const auto& screen : screens_) {
-        if (!screen->playing) {
+    for (const auto& group : groups_) {
+        if (!group->playing) {
             continue;
         }
         if (!previewing_) {
-            screen->before_preview = screen->engine->current();
+            group->before_preview = group->engine->current();
         }
-        screen->engine->set_rotation(std::nullopt, {});  // stay on the preview: no switching
-        screen->engine->switch_now(video);
+        group->engine->set_rotation(std::nullopt, {});  // stay on the preview: no switching
+        group->engine->switch_now(video);
     }
     previewing_ = true;
 }
@@ -646,8 +761,8 @@ void App::next_wallpaper() {
         return;
     }
     bool any = false;
-    for (const auto& screen : screens_) {
-        if (screen->playing && screen->engine->skip()) {
+    for (const auto& group : groups_) {
+        if (group->playing && group->engine->skip()) {
             any = true;
         }
     }
@@ -667,21 +782,21 @@ void App::end_preview() {
     }
     previewing_ = false;
     log(L"preview ended");
-    // What each monitor should play now: what it played before the preview (with the loop
+    // What each group should play now: what it played before the preview (with the loop
     // range and decoder as set now), the "only" video, or the command line's video.
     std::vector<std::optional<VideoSource>> back;
     bool any_back = false;
-    for (const auto& screen : screens_) {
+    for (const auto& group : groups_) {
         std::optional<VideoSource> video;
         if (!start_.video.empty()) {
             video = source_for(start_.video);
         } else if (const auto only = only_video()) {
             video = source_for(*only);
-        } else if (screen->before_preview) {
-            video = source_for(screen->before_preview->file);
+        } else if (group->before_preview) {
+            video = source_for(group->before_preview->file);
         }
-        screen->before_preview.reset();
-        any_back = any_back || (screen->playing && video);
+        group->before_preview.reset();
+        any_back = any_back || (group->playing && video);
         back.push_back(std::move(video));
     }
     if (!any_back) {
@@ -689,10 +804,10 @@ void App::end_preview() {
         return;
     }
     apply_rotation();
-    for (std::size_t i = 0; i < screens_.size(); ++i) {
-        Screen& screen = *screens_[i];
-        if (screen.playing && back[i] && screen.engine->current() != back[i]) {
-            screen.engine->switch_now(*back[i]);
+    for (std::size_t i = 0; i < groups_.size(); ++i) {
+        Group& group = *groups_[i];
+        if (group.playing && back[i] && group.engine->current() != back[i]) {
+            group.engine->switch_now(*back[i]);
         }
     }
 }
@@ -709,24 +824,39 @@ void App::change_settings(const Settings& changed) {
 
 void App::check_coverage() {
     const std::vector<WindowState> windows = snapshot_windows();  // once for all monitors
-    for (const auto& screen : screens_) {
-        const bool covered = is_monitor_covered(screen->monitor.rect, windows);
-        if (covered != screen->covered) {
-            screen->covered = covered;
-            log(screen_name(*screen) + (covered ? L" covered by a window" : L" uncovered"));
+    for (const auto& group : groups_) {
+        for (std::size_t i = 0; i < group->monitors.size(); ++i) {
+            const bool covered = is_monitor_covered(group->monitors[i].rect, windows);
+            if (covered != group->covered[i]) {
+                group->covered[i] = covered;
+                log(monitor_name(group->monitors[i]) +
+                    (covered ? L" covered by a window" : L" uncovered"));
+            }
         }
     }
     update_pause();
 }
 
 void App::update_pause() {
-    for (const auto& screen : screens_) {
-        const bool pause = screen->covered || locked_ || display_off_;
-        if (screen->playing && pause != screen->paused) {
-            screen->engine->set_paused(pause);
-            screen->paused = pause;
-            log((screens_.size() > 1 ? screen_name(*screen) + L": " : std::wstring()) +
-                (pause ? L"paused" : L"playing"));
+    for (const auto& group : groups_) {
+        if (!group->playing) {
+            continue;
+        }
+        // A group pauses when nobody can see it: all its monitors covered, locked, display
+        // off. With some monitors covered, only those pause (the engine catches them up later).
+        const bool pause = group->all_covered() || locked_ || display_off_;
+        if (pause && !group->paused) {
+            group->engine->set_paused(true);
+        }
+        for (std::size_t i = 0; i < group->covered.size(); ++i) {
+            group->engine->set_covered(i, group->covered[i]);
+        }
+        if (!pause && group->paused) {
+            group->engine->set_paused(false);
+        }
+        if (pause != group->paused) {
+            group->paused = pause;
+            log(group_label(*group) + (pause ? L"paused" : L"playing"));
         }
     }
 }
@@ -743,13 +873,13 @@ void App::check_stacking_now() {
     if (!all_alive() || !any_playing()) {
         return;
     }
-    const bool covered = std::any_of(screens_.begin(), screens_.end(), [](const auto& screen) {
-        return screen->playing && screen->engine->below_wallpaper_layer();
+    const bool covered = std::any_of(groups_.begin(), groups_.end(), [](const auto& group) {
+        return group->playing && group->engine->below_wallpaper_layer();
     });
     if (covered) {
         log(L"Windows' static wallpaper covered the video: putting the video back on top of it");
-        for (const auto& screen : screens_) {
-            screen->engine->attach(screen->monitor.rect);
+        for (const auto& group : groups_) {
+            group->engine->attach(group->areas());
         }
     }
 }
@@ -762,30 +892,12 @@ void App::on_display_change() {
     // Explorer moves the desktop window in answer to the same change, maybe after we have
     // placed our windows: watch it for a few seconds, then check once more and stop watching.
     if (events_) {
-        events_->watch_desktop(screens_.front()->engine->parent(), kPlacementTimer,
+        events_->watch_desktop(groups_.front()->engine->parent(), kPlacementTimer,
                                kPlacementDelayMs);
     }
     ::SetTimer(hwnd_, kDesktopWatchTimer, kDesktopWatchMs, nullptr);
-    // One screen per monitor, in display order. A monitor that stays keeps its Screen (and
-    // what it plays); a new one gets a new Screen; a removed one's Screen is destroyed with
-    // `old` at the end of this function (its windows go, Progman repaints).
-    std::vector<std::unique_ptr<Screen>> old = std::move(screens_);
-    screens_.clear();  // a moved-from vector is valid but unspecified: make it empty
-    for (const MonitorInfo& monitor : screen_monitors()) {
-        const auto same = std::find_if(old.begin(), old.end(), [&monitor](const auto& screen) {
-            return screen && screen->monitor.id == monitor.id;
-        });
-        if (same != old.end()) {
-            (*same)->monitor = monitor;            // its new position, size or scaling
-            screens_.push_back(std::move(*same));  // leaves a nullptr in `old`
-        } else {
-            screens_.push_back(make_screen(monitor));
-        }
-    }
-    relabel();
-    apply_audio(settings_.mute, settings_.volume);
-    check_coverage();
-    // Resolution or monitor layout changed: fit every monitor again, start the new ones.
+    rebuild_groups();
+    // Resolution or monitor layout changed: fit every monitor again, start the new groups.
     attach_attempts_ = 0;
     try_attach();
 }
@@ -794,11 +906,11 @@ void App::check_placement(const wchar_t* reason) {
     if (!attached_ || !all_alive()) {
         return;  // attaching (again) right now: it places everything anyway
     }
-    for (const auto& screen : screens_) {
-        if (!screen->engine->placed_at(screen->monitor.rect)) {
-            log(screen_name(*screen) + L": video not on its monitor (" + reason +
+    for (const auto& group : groups_) {
+        if (!group->engine->placed_at(group->areas())) {
+            log(group_label(*group) + L"video not on its monitor (" + reason +
                 L"): placing it again");
-            screen->engine->attach(screen->monitor.rect);
+            group->engine->attach(group->areas());
         }
     }
 }
@@ -825,7 +937,7 @@ void App::quit() {
         display_notify_ = nullptr;
     }
     ::WTSUnRegisterSessionNotification(hwnd_);
-    screens_.clear();
+    groups_.clear();
     tray_.reset();
     ::DestroyWindow(hwnd_);  // WM_DESTROY posts WM_QUIT
 }
@@ -867,8 +979,8 @@ LRESULT App::on_message(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) {
         case kPlayerMessage:
             // Every player posts the same message: let each engine read its players' events
             // (cheap when there are none).
-            for (const auto& screen : screens_) {
-                screen->engine->on_player_message();
+            for (const auto& group : groups_) {
+                group->engine->on_player_message();
             }
             return 0;
 
@@ -909,9 +1021,13 @@ LRESULT App::on_message(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) {
                 }
                 check_placement(L"after a display change");
             } else {
-                for (const auto& screen : screens_) {
-                    if (wparam == screen->preload_timer) {
-                        screen->engine->on_preload_timer();
+                for (const auto& group : groups_) {
+                    if (wparam == group->preload_timer) {
+                        group->engine->on_preload_timer();
+                        break;
+                    }
+                    if (wparam == group->sync_timer) {
+                        group->engine->on_sync_timer();
                         break;
                     }
                 }

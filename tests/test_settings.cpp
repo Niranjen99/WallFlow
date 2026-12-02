@@ -160,3 +160,28 @@ TEST(Settings, WaitForLoopEnd) {
     EXPECT_EQ(wallflow::parse_settings(wallflow::settings_to_json(parsed.settings)).settings,
               parsed.settings);
 }
+
+TEST(Settings, MonitorGroupsAndTimers) {
+    const auto parsed = parse_settings(R"({
+        "monitors": { "\\\\?\\DISPLAY#AOC2411#1": "A", "\\\\?\\DISPLAY#PSCCDD0#2": "A", "x": "b" },
+        "switch_together": true,
+        "timers": { "A": 2, "B": 0, "c": 1 }
+    })");
+    ASSERT_TRUE(parsed.valid_json);
+    const Settings& s = parsed.settings;
+    EXPECT_EQ(s.monitor_videos.size(), 2u);
+    EXPECT_EQ(s.monitor_videos.at(L"\\\\?\\DISPLAY#AOC2411#1"), L"A");
+    EXPECT_TRUE(s.switch_together);
+    EXPECT_EQ(s.video_timers, (std::map<std::wstring, int>{{L"A", 2}}));
+    EXPECT_EQ(parsed.warnings.size(), 3u);  // "b" (lower case), timer 0, letter "c"
+
+    // Saved and read back: the same.
+    const auto again = parse_settings(settings_to_json(s));
+    EXPECT_TRUE(again.warnings.empty());
+    EXPECT_EQ(again.settings, s);
+}
+
+TEST(Settings, SwitchTogetherIsOffByDefault) {
+    EXPECT_FALSE(Settings{}.switch_together);  // spread out: lighter
+    EXPECT_TRUE(Settings{}.monitor_videos.empty());
+}

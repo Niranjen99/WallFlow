@@ -62,6 +62,7 @@ add_library(wallflow_core
   src/wallflow/playlist.cpp
   src/wallflow/rotation.cpp
   src/wallflow/monitors.cpp
+  src/wallflow/groups.cpp
   src/wallflow/settings.cpp
   src/wallflow/settings_form.cpp
   src/wallflow/win/log.cpp

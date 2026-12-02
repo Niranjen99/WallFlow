@@ -48,6 +48,11 @@ std::optional<double> read_time(const json& value) {
     return std::nullopt;
 }
 
+// A Video letter: one character, A to Z (same rule as is_video_letter in groups.hpp).
+bool is_letter(const std::string& text) {
+    return text.size() == 1 && text[0] >= 'A' && text[0] <= 'Z';
+}
+
 // Reads one field into `out` if it is there and valid; otherwise adds a warning.
 class Reader {
 public:
@@ -148,6 +153,34 @@ ParsedSettings parse_settings(std::string_view text) {
     read.volume("volume", s.volume);
     read.flag("lock_screen_picture", s.lock_screen_picture);
     read.flag("start_with_windows", s.start_with_windows);
+    read.flag("switch_together", s.switch_together);
+    if (const auto monitors = root.find("monitors"); monitors != root.end()) {
+        if (!monitors->is_object()) {
+            read.warn("monitors", "must be an object { \"<monitor id>\": \"A\" }");
+        } else {
+            for (const auto& [id, letter] : monitors->items()) {
+                if (letter.is_string() && is_letter(letter.get<std::string>())) {
+                    s.monitor_videos[from_utf8(id)] = from_utf8(letter.get<std::string>());
+                } else {
+                    read.warn("monitors/" + id, "must be a letter from \"A\" to \"Z\"");
+                }
+            }
+        }
+    }
+    if (const auto timers = root.find("timers"); timers != root.end()) {
+        if (!timers->is_object()) {
+            read.warn("timers", "must be an object { \"A\": 1 }");
+        } else {
+            for (const auto& [letter, timer] : timers->items()) {
+                if (is_letter(letter) && timer.is_number_integer() && timer.get<int>() >= 1 &&
+                    timer.get<int>() <= 26) {
+                    s.video_timers[from_utf8(letter)] = timer.get<int>();
+                } else {
+                    read.warn("timers/" + letter, "must be a letter A to Z with a timer 1 to 26");
+                }
+            }
+        }
+    }
     if (const auto only = root.find("only_video"); only != root.end()) {
         if (only->is_string()) {
             s.only_video = from_utf8(only->get<std::string>());
@@ -194,7 +227,8 @@ ParsedSettings parse_settings(std::string_view text) {
     static constexpr const char* kKnown[] = {"folder", "interval", "shuffle", "wait_for_loop_end",
                                              "mute", "volume",
                                              "lock_screen_picture", "start_with_windows",
-                                             "only_video", "videos"};
+                                             "only_video", "videos", "monitors",
+                                             "switch_together", "timers"};
     for (const auto& [key, value] : root.items()) {
         if (std::find(std::begin(kKnown), std::end(kKnown), key) == std::end(kKnown)) {
             result.warnings.push_back("unknown setting \"" + key + "\": ignored");
@@ -216,6 +250,19 @@ std::string settings_to_json(const Settings& s) {
     root["start_with_windows"] = s.start_with_windows;
     if (!s.only_video.empty()) {
         root["only_video"] = to_utf8(s.only_video);
+    }
+    root["switch_together"] = s.switch_together;
+    if (!s.monitor_videos.empty()) {
+        root["monitors"] = nlohmann::ordered_json::object();
+        for (const auto& [id, letter] : s.monitor_videos) {
+            root["monitors"][to_utf8(id)] = to_utf8(letter);
+        }
+    }
+    if (!s.video_timers.empty()) {
+        root["timers"] = nlohmann::ordered_json::object();
+        for (const auto& [letter, timer] : s.video_timers) {
+            root["timers"][to_utf8(letter)] = timer;
+        }
     }
     root["videos"] = nlohmann::ordered_json::object();
     // One entry per video that has a loop, compatible decoding, or both; sorted by name.

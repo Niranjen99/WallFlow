@@ -170,6 +170,13 @@ void MpvPlayer::rewind() {
     send_target_command(command);
 }
 
+void MpvPlayer::seek(double seconds) {
+    at_end_ = false;
+    const std::string target = std::format("{}", seconds);
+    const char* command[] = {"seek", target.c_str(), "absolute+exact", nullptr};
+    send_target_command(command);
+}
+
 void MpvPlayer::set_paused(bool paused) {
     // mpv's "flag" format is an int (0 or 1). The async call copies the value before
     // returning, so pointing at a local variable is fine.

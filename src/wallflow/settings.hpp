@@ -25,7 +25,10 @@ namespace wallflow {
 //     "videos": {
 //       "goku-hero.mp4": { "start": "0:02", "end": "0:05" },
 //       "glitchy.mp4": { "compatible_decoding": true }
-//     }
+//     },
+//     "monitors": { "<monitor id>": "A", "<other monitor id>": "A" },
+//     "switch_together": false,
+//     "timers": { "A": 1, "B": 2 }
 //   }
 //
 // Every field is optional; a missing or invalid one keeps its default.
@@ -47,6 +50,15 @@ struct Settings {
     // Play only this video of the folder (file name), looping, with no rotation. Empty, or a
     // file that is not in the folder: rotate through the folder as usual.
     std::wstring only_video;
+    // Video letter per monitor (MonitorInfo::id): monitors with the same letter show the same
+    // video (see plan_groups). Monitors not listed get a letter of their own.
+    std::map<std::wstring, std::wstring> monitor_videos;
+    // true: every group switches at the same moment. false: each on its own timer, spread
+    // over the interval (lighter: the switches do not all load at once).
+    bool switch_together = false;
+    // Advanced timing: timer per Video letter (groups on the same timer switch together).
+    // Letters not listed follow switch_together.
+    std::map<std::wstring, int> video_timers;
 
     // The loop setting for `video`, or none.
     [[nodiscard]] LoopSetting loop_for(const std::filesystem::path& video) const;

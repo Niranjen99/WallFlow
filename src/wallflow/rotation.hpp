@@ -43,8 +43,10 @@ public:
     void set_wait_for_loop_end(bool wait) { wait_for_loop_end_ = wait; }
     [[nodiscard]] bool wait_for_loop_end() const noexcept { return wait_for_loop_end_; }
 
-    // A new video started playing (or is loaded paused) at `now`.
-    void start_video(double now, bool paused);
+    // A new video started playing (or is loaded paused) at `now`. `delay`: its switch comes
+    // that many seconds of playing time later than the interval (it starts counting at
+    // -delay). Used to spread the first switches of several monitors over the interval.
+    void start_video(double now, bool paused, double delay = 0);
 
     // Pauses or resumes the playing-time count.
     void set_paused(bool paused, double now);
