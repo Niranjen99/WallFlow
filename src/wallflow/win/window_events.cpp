@@ -86,6 +86,7 @@ WindowEvents::~WindowEvents() {
     if (move_hook_ != nullptr) {
         ::UnhookWinEvent(move_hook_);
     }
+    stop_watching_desktop();
     ::KillTimer(window_, timer_id_);
     ::KillTimer(window_, layer_timer_id_);
     t_instance = nullptr;
@@ -110,11 +111,37 @@ void WindowEvents::watch_moves_of(HWND foreground) {
     }
 }
 
+void WindowEvents::watch_desktop(HWND desktop, UINT_PTR timer_id, UINT delay_ms) {
+    stop_watching_desktop();
+    DWORD process = 0;
+    if (desktop == nullptr || ::GetWindowThreadProcessId(desktop, &process) == 0) {
+        return;
+    }
+    desktop_ = desktop;
+    desktop_timer_id_ = timer_id;
+    desktop_delay_ms_ = delay_ms;
+    desktop_hook_ = ::SetWinEventHook(EVENT_OBJECT_LOCATIONCHANGE, EVENT_OBJECT_LOCATIONCHANGE,
+                                      nullptr, on_event, process, 0, kFlags);
+}
+
+void WindowEvents::stop_watching_desktop() {
+    if (desktop_hook_ != nullptr) {
+        ::UnhookWinEvent(desktop_hook_);
+        desktop_hook_ = nullptr;
+    }
+    desktop_ = nullptr;
+}
+
 void CALLBACK WindowEvents::on_event(HWINEVENTHOOK, DWORD event, HWND hwnd, LONG id_object,
                                      LONG id_child, DWORD, DWORD) {
     WindowEvents* self = t_instance;
     // Only events about whole windows: not the caret, scroll bars or menu items.
     if (self == nullptr || hwnd == nullptr || id_object != OBJID_WINDOW || id_child != CHILDID_SELF) {
+        return;
+    }
+    if (event == EVENT_OBJECT_LOCATIONCHANGE && hwnd == self->desktop_) {
+        // The desktop window moved (Explorer following a new monitor layout).
+        ::SetTimer(self->window_, self->desktop_timer_id_, self->desktop_delay_ms_, nullptr);
         return;
     }
     if (!is_top_level(hwnd)) {

@@ -35,6 +35,9 @@ public:
 
     [[nodiscard]] HWND hwnd() const noexcept { return hwnd_; }
 
+    // Where the window really is, in screen coordinates (it moves when its parent moves).
+    [[nodiscard]] Rect screen_rect() const;
+
     // Makes the window opaque, or fully transparent again. Safe to call repeatedly.
     void reveal();
     void hide();

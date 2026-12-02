@@ -46,6 +46,20 @@ std::optional<DesktopLayout> VideoEngine::attach(const Rect& area) {
     return layout;
 }
 
+bool VideoEngine::placed_at(const Rect& area) const {
+    for (const Slot& slot : slots_) {
+        if (slot.window->screen_rect() != area) {
+            return false;
+        }
+    }
+    return true;
+}
+
+HWND VideoEngine::parent() const {
+    HWND parent = ::GetAncestor(slots_[0].window->hwnd(), GA_PARENT);
+    return parent == ::GetDesktopWindow() ? nullptr : parent;  // not attached yet
+}
+
 bool VideoEngine::below_wallpaper_layer() const {
     for (const Slot& slot : slots_) {
         if (is_below_wallpaper_layer(slot.window->hwnd())) {

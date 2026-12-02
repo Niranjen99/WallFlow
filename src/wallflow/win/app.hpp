@@ -124,6 +124,10 @@ private:
     // Monitors added, removed or moved: one engine per monitor again (matched by id, so a
     // monitor that stays keeps its video), then attach all of them.
     void on_display_change();
+    // Puts every engine whose windows are not exactly on its monitor there again. Needed
+    // because Explorer moves the desktop window (and our windows inside it) AFTER a display
+    // change, sometimes while we are attaching (a monitor added on the left: 2026-12-02).
+    void check_placement(const wchar_t* reason);
 
     [[nodiscard]] std::vector<MonitorInfo> screen_monitors() const;
     std::unique_ptr<Screen> make_screen(const MonitorInfo& monitor);
@@ -151,6 +155,7 @@ private:
     std::unique_ptr<FolderWatcher> settings_watcher_;
     std::unique_ptr<SettingsWindow> settings_window_;  // created the first time it is opened
     int attach_attempts_ = 0;
+    bool attached_ = false;  // the last attach of all screens succeeded
     bool quitting_ = false;  // the controller window is gone: leave the message loop
     bool previewing_ = false;
     bool only_active_ = false;  // playing only_video(), with no rotation

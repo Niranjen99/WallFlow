@@ -50,6 +50,13 @@ constexpr UINT_PTR kLayerTimer = 7;
 // Explorer shows a new wallpaper layer (Spotlight's new picture): check the order once its burst
 // of window changes is over.
 constexpr UINT kLayerDelayMs = 200;
+constexpr UINT_PTR kPlacementTimer = 8;
+// The desktop window moved: check our windows once its burst of moves is over.
+constexpr UINT kPlacementDelayMs = 100;
+constexpr UINT_PTR kDesktopWatchTimer = 9;
+// How long after a display change the desktop window's moves are watched. Explorer moved it
+// about 0.35 s after WM_DISPLAYCHANGE in tests; this leaves room for a slow PC.
+constexpr UINT kDesktopWatchMs = 5000;
 
 Rect primary_monitor() {
     MONITORINFO info{};
@@ -220,6 +227,7 @@ int App::run() {
 
 void App::start_wallpaper() {
     ::KillTimer(hwnd_, kAttachTimer);
+    attached_ = false;
     // After an Explorer restart the old windows are usually already gone.
     screens_.clear();
     for (const MonitorInfo& monitor : screen_monitors()) {
@@ -243,6 +251,7 @@ void App::try_attach() {
     }
     if (layout) {
         ::KillTimer(hwnd_, kAttachTimer);
+        attached_ = true;
         log(std::wstring(L"attached behind the icons (") +
             (*layout == DesktopLayout::Modern ? L"modern" : L"classic") + L" layout), attempt " +
             std::to_wstring(attach_attempts_) +
@@ -750,6 +759,13 @@ void App::on_display_change() {
     if (!all_alive()) {
         return;  // Explorer is restarting: TaskbarCreated rebuilds everything
     }
+    // Explorer moves the desktop window in answer to the same change, maybe after we have
+    // placed our windows: watch it for a few seconds, then check once more and stop watching.
+    if (events_) {
+        events_->watch_desktop(screens_.front()->engine->parent(), kPlacementTimer,
+                               kPlacementDelayMs);
+    }
+    ::SetTimer(hwnd_, kDesktopWatchTimer, kDesktopWatchMs, nullptr);
     // One screen per monitor, in display order. A monitor that stays keeps its Screen (and
     // what it plays); a new one gets a new Screen; a removed one's Screen is destroyed with
     // `old` at the end of this function (its windows go, Progman repaints).
@@ -774,6 +790,19 @@ void App::on_display_change() {
     try_attach();
 }
 
+void App::check_placement(const wchar_t* reason) {
+    if (!attached_ || !all_alive()) {
+        return;  // attaching (again) right now: it places everything anyway
+    }
+    for (const auto& screen : screens_) {
+        if (!screen->engine->placed_at(screen->monitor.rect)) {
+            log(screen_name(*screen) + L": video not on its monitor (" + reason +
+                L"): placing it again");
+            screen->engine->attach(screen->monitor.rect);
+        }
+    }
+}
+
 void App::quit() {
     // Remove the wallpaper and the tray icon while the controller window still exists (the
     // tray icon is identified by its owner window), then end the message loop.
@@ -781,6 +810,8 @@ void App::quit() {
     ::KillTimer(hwnd_, kStackingTimer);
     ::KillTimer(hwnd_, kFolderTimer);
     ::KillTimer(hwnd_, kSettingsTimer);
+    ::KillTimer(hwnd_, kPlacementTimer);
+    ::KillTimer(hwnd_, kDesktopWatchTimer);
     if (settings_window_) {
         // Not destroyed here: we may be running inside its folder picker right now (Quit
         // chosen from the tray while the picker is open). Only the picker is told to close.
@@ -868,6 +899,15 @@ LRESULT App::on_message(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) {
             } else if (wparam == kLayerTimer) {
                 ::KillTimer(hwnd, kLayerTimer);
                 check_stacking(L"Windows showed a new wallpaper layer");
+            } else if (wparam == kPlacementTimer) {
+                ::KillTimer(hwnd, kPlacementTimer);
+                check_placement(L"the desktop moved");
+            } else if (wparam == kDesktopWatchTimer) {
+                ::KillTimer(hwnd, kDesktopWatchTimer);
+                if (events_) {
+                    events_->stop_watching_desktop();
+                }
+                check_placement(L"after a display change");
             } else {
                 for (const auto& screen : screens_) {
                     if (wparam == screen->preload_timer) {

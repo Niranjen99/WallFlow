@@ -28,6 +28,14 @@ public:
     WindowEvents(const WindowEvents&) = delete;
     WindowEvents& operator=(const WindowEvents&) = delete;
 
+    // While watching, every move or resize of `desktop` (the window our wallpaper windows are
+    // children of) (re)starts `timer_id` on the app's window, `delay_ms` later. Our windows
+    // move with their parent, so after such a move they may no longer cover their monitors.
+    // Hooks location changes of the desktop's process only (Explorer); the caller stops the
+    // watch after a short while, so mouse movements over the taskbar do not wake us all day.
+    void watch_desktop(HWND desktop, UINT_PTR timer_id, UINT delay_ms);
+    void stop_watching_desktop();
+
 private:
     static void CALLBACK on_event(HWINEVENTHOOK hook, DWORD event, HWND hwnd, LONG id_object,
                                   LONG id_child, DWORD thread, DWORD time);
@@ -41,6 +49,10 @@ private:
     std::vector<HWINEVENTHOOK> hooks_;
     HWINEVENTHOOK move_hook_ = nullptr;  // location changes, only for the foreground process
     DWORD move_process_ = 0;
+    HWINEVENTHOOK desktop_hook_ = nullptr;  // location changes of Explorer, while watching
+    HWND desktop_ = nullptr;
+    UINT_PTR desktop_timer_id_ = 0;
+    UINT desktop_delay_ms_ = 0;
 };
 
 // The facts is_monitor_covered() needs, for every visible top-level window.

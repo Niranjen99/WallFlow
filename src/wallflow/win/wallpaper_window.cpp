@@ -69,6 +69,14 @@ WallpaperWindow::~WallpaperWindow() {
     }
 }
 
+Rect WallpaperWindow::screen_rect() const {
+    RECT r{};
+    if (hwnd_ != nullptr) {
+        ::GetWindowRect(hwnd_, &r);
+    }
+    return {r.left, r.top, r.right, r.bottom};
+}
+
 std::optional<DesktopLayout> WallpaperWindow::attach(const Rect& area) {
     return attach_behind_icons(hwnd_, area);
 }

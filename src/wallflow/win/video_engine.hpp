@@ -61,6 +61,13 @@ public:
     // can be told apart. Empty with one monitor.
     void set_label(std::wstring label) { label_ = std::move(label); }
 
+    // True if both windows cover exactly `area` (screen coordinates) right now.
+    [[nodiscard]] bool placed_at(const Rect& area) const;
+
+    // The window ours are children of (Progman, or WorkerW in the classic layout), or null
+    // before the first attach.
+    [[nodiscard]] HWND parent() const;
+
     // True if Explorer's static wallpaper layer ended up above one of our windows.
     [[nodiscard]] bool below_wallpaper_layer() const;
 
