@@ -381,7 +381,7 @@ double App::interval() const {
 }
 
 double App::interval_for(const Group& group) const {
-    return command_line_decides() ? start_.interval : settings_.interval_for_timer(group.timer);
+    return command_line_decides() ? start_.interval : settings_.interval_for_timer(group.timer, monitors_.size());
 }
 
 std::optional<std::filesystem::path> App::only_video() const {
@@ -400,7 +400,7 @@ std::optional<std::filesystem::path> App::only_video_for(const Group& group) con
     if (!start_.video.empty() || folder().empty()) {
         return std::nullopt;
     }
-    const std::wstring name = settings_.only_video_for(group.letter);
+    const std::wstring name = settings_.only_video_for(group.letter, monitors_.size());
     if (name.empty()) {
         return std::nullopt;
     }
@@ -583,8 +583,11 @@ void App::start_players() {
         if (const auto kept = carry_over_.find(group->letter); !group->playing && kept != carry_over_.end()) {
             taken.push_back(kept->second.file);
         }
-        if (const auto only = only_video_for(*group); only && !group->playing && settings_.only_video.empty()) {
-            taken.push_back(*only);  // that group's own: the others start with something else
+        // That group's own: the others start with something else. Also for a group already
+        // playing: a monitor plugged back in brings its pin back, and the group switches to it
+        // right after (App::on_display_change).
+        if (const auto only = only_video_for(*group); only && settings_.only_video.empty()) {
+            taken.push_back(*only);
         }
     }
     if (first && std::find(taken.begin(), taken.end(), first->file) != taken.end()) {
@@ -1077,6 +1080,10 @@ void App::on_display_change() {
     // Resolution or monitor layout changed: fit every monitor again, start the new groups.
     attach_attempts_ = 0;
     try_attach();
+    // A group that stays keeps its engine, set up for the old number of monitors: per-monitor
+    // settings (only_videos, timer_durations) count only with 2+ monitors, so a pinned group
+    // rotates again on one monitor, and is pinned again when a monitor comes back.
+    apply_pins();
 }
 
 void App::check_placement(const wchar_t* reason) {

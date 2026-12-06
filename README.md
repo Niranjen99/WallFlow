@@ -52,6 +52,8 @@ Each timer row also has a **seconds** field: empty means the **Duration** above,
 
 With two or more monitors **Play only this video** is a drop-down: **Off**, **On all monitors** (the same as one monitor's switch), or **On** one group, e.g. *On Monitor 2*. That group loops the video forever while the other groups keep rotating and skip it. The list's Options column shows *Only on B*.
 
+These per-monitor choices (and the timers' own seconds below) count only while two or more monitors are connected. Back on one monitor the window has no control for them, so they rest: the monitor rotates with the Duration as usual and the list shows no *Only on B*. They stay in `settings.json` and count again when the monitor comes back. A pinned video that was deleted meanwhile is simply skipped.
+
 A monitor covered by a maximized window pauses alone. When it is uncovered, it catches up with the other monitors of its group: it jumps ahead of them by half a second, waits, and starts when they get there (measured: back in step within 17 ms, about one frame).
 
 The window writes `%APPDATA%\WallFlow\settings.json`, which you can also edit by hand (the open window follows). Saving from the window rewrites the file, so `//` comments in it are lost.

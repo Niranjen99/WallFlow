@@ -136,6 +136,9 @@ private:
     // fills it for the selected video, and handles a pick.
     void fill_only_choice();
     void pick_only_choice();
+    // The list's "Only this" / "Only on B" marks from settings_ again (an "only" choice or the
+    // number of monitors changed), and the rotation controls that depend on them.
+    void show_only_marks();
     // Greys out the interval and shuffle while one video plays alone (they do nothing then).
     void update_rotation_controls();
     void browse_folder();

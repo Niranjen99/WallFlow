@@ -286,6 +286,7 @@ void SettingsWindow::monitors_changed(const std::vector<MonitorInfo>& monitors) 
     if (hwnd_ != nullptr) {
         rebuild_monitor_rows();
         refresh_monitors();
+        show_only_marks();  // "Only on A" shows (and counts) only with 2+ monitors
     }
 }
 
@@ -429,7 +430,8 @@ void SettingsWindow::create_controls() {
     // With 2+ monitors the switch is replaced by a drop-down (refresh_monitors shows one).
     only_label_ = add(WC_STATICW, L"Play only this video", label | SS_NOTIFY);
     only_choice_ = add(WC_COMBOBOXW, L"", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, kOnlyChoice);
-    status_ = add(WC_STATICW, L"", label);
+    // Not SS_CENTERIMAGE (that keeps it to one line): a long message wraps to a second line.
+    status_ = add(WC_STATICW, L"", SS_LEFT | SS_NOPREFIX);
     version_ = add(WC_STATICW, (L"Version " + std::wstring(version())).c_str(), label);
     apply_ = add(WC_BUTTONW, L"Apply", BS_PUSHBUTTON | WS_TABSTOP, kApply);
 
@@ -556,7 +558,18 @@ void SettingsWindow::layout() {
     // The bottom rows span the whole window (both columns with 2+ monitors).
     const int bottom = height_ > 0 ? height_ : kHeight;
     const int far_right = (width_ > 0 ? width_ : kWidth) - kMargin;
-    place(status_, m, bottom - 82, far_right - m, 22);
+    {
+        // Two lines high, the first exactly where a centred one-line label would be (as
+        // before), so a long message (a file name) wraps instead of being cut off.
+        HDC dc = ::GetDC(status_);
+        HGDIOBJ old_font = ::SelectObject(dc, font_.get());
+        TEXTMETRICW tm{};
+        ::GetTextMetricsW(dc, &tm);
+        ::SelectObject(dc, old_font);
+        ::ReleaseDC(status_, dc);
+        const int top = scale(bottom - 82) + (scale(22) - tm.tmHeight) / 2;
+        ::MoveWindow(status_, scale(m), top, scale(far_right - m), 2 * tm.tmHeight, FALSE);
+    }
     place(version_, m, bottom - 39, 160, 22);
     place(apply_, far_right - 96, bottom - 44, 96, 30);
 
@@ -708,7 +721,7 @@ void SettingsWindow::fill_video_list() {
 
     rows_ = video_rows(settings_.folder.empty() ? std::vector<std::filesystem::path>{}
                                                 : scan_folder(settings_.folder),
-                       settings_);
+                       settings_, monitors_.size());
     ::SendMessageW(list_, WM_SETREDRAW, FALSE, 0);
     ListView_DeleteAllItems(list_);
     int reselect = -1;
@@ -971,14 +984,10 @@ void SettingsWindow::toggle(int id) {
                 return;
             }
             const bool on = !rows_[row].only;
-            settings_.only_video = on ? rows_[row].name : std::wstring();
-            // At most one video plays alone: update every row's mark.
-            for (int i = 0; i < static_cast<int>(rows_.size()); ++i) {
-                rows_[i].only = on && i == row;
-                std::wstring options = options_text(rows_[i]);
-                ListView_SetItemText(list_, i, 3, options.data());
-            }
-            update_rotation_controls();
+            // The same as "On all monitors" in the multi-monitor drop-down: on replaces any
+            // per-monitor "only" video left from a multi-monitor setup, off turns it off.
+            set_only_choice(settings_, rows_[row].name, on ? std::optional<std::wstring>(L"") : std::nullopt);
+            show_only_marks();
             status = on ? std::wstring(L"Only this video will play, looping.")
                         : std::wstring(L"All videos in the folder will play again.");
             break;
@@ -1123,10 +1132,21 @@ void SettingsWindow::play_now() {
     }
     // What plays now is what was applied: those groups, and their "only" videos.
     const std::vector<MonitorGroup> groups = plan_groups(monitors_, applied_);
-    auto alone = [this](const MonitorGroup& group) { return !applied_.only_video_for(group.letter).empty(); };
+    auto alone = [this](const MonitorGroup& group) {
+        return !applied_.only_video_for(group.letter, monitors_.size()).empty();
+    };
     const bool all_alone = !groups.empty() && std::all_of(groups.begin(), groups.end(), alone);
     if (all_alone) {
-        set_status(L"Play only this video is on: turn it off (and apply) to play another.", true);
+        // Name the video: the selected row is often not the one that has the switch on.
+        const std::wstring only = applied_.only_video.empty()
+                                      ? applied_.only_video_for(groups.front().letter, monitors_.size())
+                                      : applied_.only_video;
+        set_status(groups.size() > 1 && applied_.only_video.empty()
+                       ? L"Every monitor plays only one video: set Play only this video to Off for one "
+                         L"(and apply) to play another."
+                       : L"Play only this video is on for " + only + L": turn it off (and apply) to play "
+                         L"another.",
+                   true);
         return;
     }
     std::optional<std::wstring> letter;
@@ -1220,13 +1240,18 @@ void SettingsWindow::pick_only_choice() {
         status = L"Only this video will play on Video " + *choice + L"; the others rotate.";
     }
     set_only_choice(settings_, rows_[row].name, choice);
-    refresh_only_marks(rows_, settings_);
+    show_only_marks();
+    changed(status);
+}
+
+void SettingsWindow::show_only_marks() {
+    refresh_only_marks(rows_, settings_, monitors_.size());
     for (int i = 0; i < static_cast<int>(rows_.size()); ++i) {
         std::wstring options = options_text(rows_[i]);
         ListView_SetItemText(list_, i, 3, options.data());
     }
+    ::InvalidateRect(only_, nullptr, FALSE);  // the switch shows the selected row's mark
     update_rotation_controls();
-    changed(status);
 }
 
 void SettingsWindow::browse_folder() {

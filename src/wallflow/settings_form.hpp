@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstddef>
 #include <filesystem>
 #include <optional>
 #include <string>
@@ -73,9 +74,12 @@ void set_only_choice(Settings& settings, const std::wstring& file,
 // The list's "Options" column for a row: "Only this" / "Only on B", "Compatible", both, or
 // empty.
 std::wstring options_text(const VideoRow& row);
+// `monitors`: how many are connected (with one, no row is marked "Only on A": see
+// Settings::per_monitor_counts).
 std::vector<VideoRow> video_rows(const std::vector<std::filesystem::path>& videos,
-                                 const Settings& settings);
-// Sets every row's `only` and `only_on` from `settings` again (after an "only" choice changed).
-void refresh_only_marks(std::vector<VideoRow>& rows, const Settings& settings);
+                                 const Settings& settings, std::size_t monitors);
+// Sets every row's `only` and `only_on` from `settings` again (after an "only" choice or the
+// number of monitors changed).
+void refresh_only_marks(std::vector<VideoRow>& rows, const Settings& settings, std::size_t monitors);
 
 }  // namespace wallflow

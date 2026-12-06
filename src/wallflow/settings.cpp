@@ -132,14 +132,20 @@ bool Settings::compatible_for(const std::filesystem::path& video) const {
                        [&](const std::wstring& file) { return equal_ignoring_case(file, name); });
 }
 
-double Settings::interval_for_timer(int timer) const {
+double Settings::interval_for_timer(int timer, std::size_t monitors) const {
+    if (!per_monitor_counts(monitors)) {
+        return interval;
+    }
     const auto own = timer_durations.find(timer);
     return own != timer_durations.end() ? own->second : interval;
 }
 
-std::wstring Settings::only_video_for(std::wstring_view letter) const {
+std::wstring Settings::only_video_for(std::wstring_view letter, std::size_t monitors) const {
     if (!only_video.empty()) {
         return only_video;
+    }
+    if (!per_monitor_counts(monitors)) {
+        return {};
     }
     const auto pinned = only_videos.find(std::wstring(letter));
     return pinned != only_videos.end() ? pinned->second : std::wstring();

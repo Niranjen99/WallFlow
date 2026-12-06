@@ -70,7 +70,7 @@ TEST(SettingsForm, EmptyLoopRemovesTheEntry) {
 TEST(SettingsForm, VideoRowsShowEachVideosLoop) {
     Settings settings;
     settings.loops[L"b.mp4"] = {2.0, std::nullopt};
-    const auto rows = wallflow::video_rows({L"C:\\v\\a.mp4", L"C:\\v\\B.MP4"}, settings);
+    const auto rows = wallflow::video_rows({L"C:\\v\\a.mp4", L"C:\\v\\B.MP4"}, settings, 1);
     ASSERT_EQ(rows.size(), 2u);
     EXPECT_EQ(rows[0].name, L"a.mp4");
     EXPECT_EQ(rows[0].start, L"");
@@ -87,7 +87,7 @@ TEST(SettingsForm, SetCompatibleReplacesAnEntryThatDiffersOnlyInCase) {
     EXPECT_TRUE(settings.compatible_for(L"CLIP.mp4"));
     wallflow::set_compatible(settings, L"CLIP.MP4", false);
     EXPECT_TRUE(settings.compatible_decoding.empty());
-    const auto rows = wallflow::video_rows({L"clip.mp4"}, settings);
+    const auto rows = wallflow::video_rows({L"clip.mp4"}, settings, 1);
     EXPECT_FALSE(rows[0].compatible);
 }
 
@@ -95,7 +95,7 @@ TEST(SettingsForm, OnlyVideoRowIgnoresCase) {
     Settings settings;
     settings.only_video = L"CLIP.mp4";
     settings.compatible_decoding.insert(L"clip.mp4");
-    const auto rows = wallflow::video_rows({L"C:/v/clip.MP4", L"C:/v/other.mp4"}, settings);
+    const auto rows = wallflow::video_rows({L"C:/v/clip.MP4", L"C:/v/other.mp4"}, settings, 1);
     EXPECT_TRUE(rows[0].only);
     EXPECT_FALSE(rows[1].only);
     EXPECT_EQ(wallflow::options_text(rows[0]), L"Only, compatible");
@@ -139,8 +139,14 @@ TEST(SettingsForm, OnlyChoicePerGroup) {
     wallflow::set_only_choice(s, L"a.mp4", std::wstring(L"A"));
     EXPECT_EQ(s.only_videos.size(), 2u);
 
-    const auto rows = wallflow::video_rows({L"C:/v/a.mp4", L"C:/v/b.mp4"}, s);
+    auto rows = wallflow::video_rows({L"C:/v/a.mp4", L"C:/v/b.mp4"}, s, 2);
     EXPECT_EQ(wallflow::options_text(rows[0]), L"Only on A");
+    EXPECT_EQ(wallflow::options_text(rows[1]), L"Only on B");
+    // Back to one monitor: the window cannot show or change these, and they do not play.
+    wallflow::refresh_only_marks(rows, s, 1);
+    EXPECT_EQ(wallflow::options_text(rows[0]), L"");
+    EXPECT_EQ(wallflow::options_text(rows[1]), L"");
+    wallflow::refresh_only_marks(rows, s, 2);
     EXPECT_EQ(wallflow::options_text(rows[1]), L"Only on B");
 
     // All monitors replaces the groups' own videos.

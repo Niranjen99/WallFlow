@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstddef>
 #include <filesystem>
 #include <map>
 #include <optional>
@@ -76,11 +77,17 @@ struct Settings {
     // The loop setting for `video`, or none.
     [[nodiscard]] LoopSetting loop_for(const std::filesystem::path& video) const;
     [[nodiscard]] bool compatible_for(const std::filesystem::path& video) const;
-    // How long a video plays on `timer`: its own duration, or the interval.
-    [[nodiscard]] double interval_for_timer(int timer) const;
+    // How long a video plays on `timer` with `monitors` monitors connected: its own duration,
+    // or the interval.
+    [[nodiscard]] double interval_for_timer(int timer, std::size_t monitors) const;
     // The one video the group with Video `letter` plays (only_video, else only_videos), or
     // empty: it rotates.
-    [[nodiscard]] std::wstring only_video_for(std::wstring_view letter) const;
+    [[nodiscard]] std::wstring only_video_for(std::wstring_view letter, std::size_t monitors) const;
+    // The per-monitor settings (timer_durations, only_videos) count only with 2 or more
+    // monitors. With one monitor the window shows no control for them, so a leftover from a
+    // multi-monitor setup would act without the user being able to see or change it. They stay
+    // in the file and count again when a second monitor comes back.
+    [[nodiscard]] static bool per_monitor_counts(std::size_t monitors) { return monitors > 1; }
 
     friend bool operator==(const Settings&, const Settings&) = default;
 };

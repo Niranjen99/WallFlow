@@ -201,8 +201,11 @@ TEST(Settings, TimerDurations) {
     const Settings& s = parsed.settings;
     EXPECT_EQ(s.timer_durations, (std::map<int, double>{{2, 600.0}, {3, 45.0}}));
     EXPECT_EQ(parsed.warnings.size(), 3u);  // 5 s is too short, "x" and 27 are not timers
-    EXPECT_EQ(s.interval_for_timer(1), 180.0);  // not listed: the Duration
-    EXPECT_EQ(s.interval_for_timer(2), 600.0);
+    EXPECT_EQ(s.interval_for_timer(1, 2), 180.0);  // not listed: the Duration
+    EXPECT_EQ(s.interval_for_timer(2, 2), 600.0);
+    // One monitor: the window shows only the Duration, so that is what counts (the entry stays).
+    EXPECT_EQ(s.interval_for_timer(2, 1), 180.0);
+    EXPECT_EQ(s.interval_for_timer(2, 0), 180.0);
     // Saved and read back: the same; not used: not written (old files stay as they are).
     EXPECT_EQ(parse_settings(settings_to_json(s)).settings, s);
     EXPECT_EQ(settings_to_json({}).find("timer_durations"), std::string::npos);
@@ -215,12 +218,17 @@ TEST(Settings, OnlyVideoPerGroup) {
     Settings s = parsed.settings;
     EXPECT_EQ(s.only_videos, (std::map<std::wstring, std::wstring>{{L"B", L"koi-pond.webm"}}));
     EXPECT_EQ(parsed.warnings.size(), 2u);  // "c" is lower case, 3 is not a file name
-    EXPECT_EQ(s.only_video_for(L"A"), L"");
-    EXPECT_EQ(s.only_video_for(L"B"), L"koi-pond.webm");
+    EXPECT_EQ(s.only_video_for(L"A", 2), L"");
+    EXPECT_EQ(s.only_video_for(L"B", 2), L"koi-pond.webm");
+    // One monitor (B unplugged, or all but one): a leftover pin does not count; it stays saved.
+    EXPECT_EQ(s.only_video_for(L"B", 1), L"");
+    EXPECT_EQ(s.only_video_for(L"B", 0), L"");
+    EXPECT_EQ(s.only_videos.size(), 1u);
     // only_video (all monitors) comes first.
     s.only_video = L"all.mp4";
-    EXPECT_EQ(s.only_video_for(L"A"), L"all.mp4");
-    EXPECT_EQ(s.only_video_for(L"B"), L"all.mp4");
+    EXPECT_EQ(s.only_video_for(L"A", 2), L"all.mp4");
+    EXPECT_EQ(s.only_video_for(L"B", 2), L"all.mp4");
+    EXPECT_EQ(s.only_video_for(L"A", 1), L"all.mp4");
     EXPECT_EQ(parse_settings(settings_to_json(s)).settings, s);
     EXPECT_EQ(settings_to_json({}).find("only_videos"), std::string::npos);
 }

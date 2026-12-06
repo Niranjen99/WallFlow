@@ -128,7 +128,7 @@ void set_compatible(Settings& settings, const std::wstring& file_name, bool on) 
 }
 
 std::vector<VideoRow> video_rows(const std::vector<std::filesystem::path>& videos,
-                                 const Settings& settings) {
+                                 const Settings& settings, std::size_t monitors) {
     std::vector<VideoRow> rows;
     rows.reserve(videos.size());
     for (const std::filesystem::path& video : videos) {
@@ -136,16 +136,16 @@ std::vector<VideoRow> video_rows(const std::vector<std::filesystem::path>& video
         const std::wstring name = video.filename().wstring();
         rows.push_back({name, time_text(loop.start), time_text(loop.end), settings.compatible_for(video)});
     }
-    refresh_only_marks(rows, settings);
+    refresh_only_marks(rows, settings, monitors);
     return rows;
 }
 
-void refresh_only_marks(std::vector<VideoRow>& rows, const Settings& settings) {
+void refresh_only_marks(std::vector<VideoRow>& rows, const Settings& settings, std::size_t monitors) {
     for (VideoRow& row : rows) {
         row.only = same_name(row.name, settings.only_video);
         row.only_on.clear();
-        if (!settings.only_video.empty()) {
-            continue;  // one video on all monitors: the groups' own do not play
+        if (!settings.only_video.empty() || !Settings::per_monitor_counts(monitors)) {
+            continue;  // one video on all monitors, or one monitor: the groups' own do not play
         }
         for (const auto& [letter, file] : settings.only_videos) {
             if (same_name(file, row.name)) {
