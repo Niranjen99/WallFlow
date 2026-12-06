@@ -75,5 +75,7 @@ void set_only_choice(Settings& settings, const std::wstring& file,
 std::wstring options_text(const VideoRow& row);
 std::vector<VideoRow> video_rows(const std::vector<std::filesystem::path>& videos,
                                  const Settings& settings);
+// Sets every row's `only` and `only_on` from `settings` again (after an "only" choice changed).
+void refresh_only_marks(std::vector<VideoRow>& rows, const Settings& settings);
 
 }  // namespace wallflow

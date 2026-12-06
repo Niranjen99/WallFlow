@@ -134,17 +134,25 @@ std::vector<VideoRow> video_rows(const std::vector<std::filesystem::path>& video
     for (const std::filesystem::path& video : videos) {
         const LoopSetting loop = settings.loop_for(video);
         const std::wstring name = video.filename().wstring();
-        std::wstring only_on;
+        rows.push_back({name, time_text(loop.start), time_text(loop.end), settings.compatible_for(video)});
+    }
+    refresh_only_marks(rows, settings);
+    return rows;
+}
+
+void refresh_only_marks(std::vector<VideoRow>& rows, const Settings& settings) {
+    for (VideoRow& row : rows) {
+        row.only = same_name(row.name, settings.only_video);
+        row.only_on.clear();
+        if (!settings.only_video.empty()) {
+            continue;  // one video on all monitors: the groups' own do not play
+        }
         for (const auto& [letter, file] : settings.only_videos) {
-            if (same_name(file, name)) {
-                only_on += (only_on.empty() ? L"" : L", ") + letter;
+            if (same_name(file, row.name)) {
+                row.only_on += (row.only_on.empty() ? L"" : L", ") + letter;
             }
         }
-        rows.push_back({name, time_text(loop.start), time_text(loop.end),
-                        settings.compatible_for(video), same_name(name, settings.only_video),
-                        settings.only_video.empty() ? only_on : std::wstring()});
     }
-    return rows;
 }
 
 std::wstring options_text(const VideoRow& row) {

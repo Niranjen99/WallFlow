@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cstring>
 #include <random>
+#include <set>
 #include <utility>
 #include <stdexcept>
 #include <string>
@@ -186,6 +187,7 @@ std::unique_ptr<App::Group> App::make_group(const MonitorGroup& plan,
     for (const std::size_t index : plan.monitors) {
         group->monitors.push_back(monitors[index]);
     }
+    group->timer = plan.timer;
     group->offset = plan.offset;
     group->covered.assign(group->monitors.size(), false);
     group->preload_timer = next_timer_id_++;
@@ -318,6 +320,7 @@ bool App::rebuild_groups() {
             for (std::size_t i = 0; i < planned.monitors.size(); ++i) {
                 kept.monitors[i] = monitors[planned.monitors[i]];  // new position, size, scaling
             }
+            kept.timer = planned.timer;
             kept.offset = planned.offset;
             groups_.push_back(std::move(*same));  // leaves a nullptr in `old`
         } else {
@@ -377,6 +380,10 @@ double App::interval() const {
     return command_line_decides() ? start_.interval : settings_.interval;
 }
 
+double App::interval_for(const Group& group) const {
+    return command_line_decides() ? start_.interval : settings_.interval_for_timer(group.timer);
+}
+
 std::optional<std::filesystem::path> App::only_video() const {
     if (!start_.video.empty() || settings_.only_video.empty() || folder().empty()) {
         return std::nullopt;
@@ -389,17 +396,92 @@ std::optional<std::filesystem::path> App::only_video() const {
     return file;
 }
 
+std::optional<std::filesystem::path> App::only_video_for(const Group& group) const {
+    if (!start_.video.empty() || folder().empty()) {
+        return std::nullopt;
+    }
+    const std::wstring name = settings_.only_video_for(group.letter);
+    if (name.empty()) {
+        return std::nullopt;
+    }
+    const std::filesystem::path file = folder() / name;
+    std::error_code error;
+    if (!std::filesystem::is_regular_file(file, error)) {
+        return std::nullopt;
+    }
+    return file;
+}
+
 void App::apply_rotation() {
     if (!start_.video.empty()) {
         return;  // a single video from the command line never rotates
     }
-    only_active_ = only_video().has_value();
     for (const auto& group : groups_) {
+        group->only = only_video_for(*group).has_value();
         group->engine->set_wait_for_loop_end(settings_.wait_for_loop_end);
-        if (only_active_) {
+        if (group->only) {
             group->engine->set_rotation(std::nullopt, {});  // loop the one video forever
         } else {
-            group->engine->set_rotation(interval(), next_video_function(group.get()));
+            group->engine->set_rotation(interval_for(*group), next_video_function(group.get()));
+        }
+    }
+}
+
+void App::apply_pins() {
+    apply_rotation();
+    for (const auto& group : groups_) {
+        if (!group->playing || !group->only) {
+            continue;  // rotating again: goes on from the video it shows
+        }
+        const auto only = only_video_for(*group);
+        const auto current = group->engine->current();
+        if (only && (!current || current->file != *only)) {
+            group->engine->switch_now(*source_for(*only));
+        }
+    }
+}
+
+void App::play_now(const std::wstring& name, const std::optional<std::wstring>& letter) {
+    if (!start_.video.empty() || !playlist_ || folder().empty()) {
+        return;  // a video from the command line: nothing else plays
+    }
+    const std::filesystem::path file = folder() / name;
+    std::error_code error;
+    if (!std::filesystem::is_regular_file(file, error)) {
+        log(L"play now: " + name + L" is not in the folder");
+        return;
+    }
+    end_preview();
+    const std::optional<VideoSource> video = source_for(file);
+    std::set<int> restarted;  // timers of the groups that switch
+    bool showing = false;     // a group already shows it
+    for (const auto& group : groups_) {
+        if ((letter && group->letter != *letter) || !group->playing || group->only) {
+            continue;
+        }
+        if (const auto current = group->engine->current();
+            current && current->file == file && !group->engine->coming()) {
+            showing = true;  // nothing to load (a second click on the button, say)
+            continue;
+        }
+        // One group: a full duration from now. All: each keeps its place in the spread, as
+        // when they started.
+        group->engine->switch_now(*video, letter ? 0.0 : group->offset * interval_for(*group));
+        restarted.insert(group->timer);
+    }
+    if (restarted.empty()) {
+        log(showing ? L"play now: " + name + L" is already on screen"
+                    : L"play now: no monitor to play " + name + L" on");
+        return;
+    }
+    playlist_->continue_after(file);
+    log(L"play now: " + name + (letter ? L" on Video " + *letter : L" on all monitors"));
+    // Same timer, same moment: the other groups on that timer count from now too (they keep
+    // their video).
+    for (const auto& group : groups_) {
+        if (letter && group->letter != *letter && group->playing && !group->only &&
+            restarted.count(group->timer) != 0) {
+            group->engine->restart_clock(0);
         }
     }
 }
@@ -489,7 +571,6 @@ void App::start_players() {
     std::optional<VideoSource> first;
     if (start_.video.empty() && !any_playing()) {
         first = open_folder();  // a new playlist
-        only_active_ = only_video().has_value();
         if (!first) {
             return;  // nothing to play: the normal wallpaper stays
         }
@@ -502,6 +583,9 @@ void App::start_players() {
         if (const auto kept = carry_over_.find(group->letter); !group->playing && kept != carry_over_.end()) {
             taken.push_back(kept->second.file);
         }
+        if (const auto only = only_video_for(*group); only && !group->playing && settings_.only_video.empty()) {
+            taken.push_back(*only);  // that group's own: the others start with something else
+        }
     }
     if (first && std::find(taken.begin(), taken.end(), first->file) != taken.end()) {
         first.reset();  // already on a monitor: the next group picks another one below
@@ -513,10 +597,8 @@ void App::start_players() {
         std::optional<VideoSource> video;
         if (!start_.video.empty()) {
             video = source_for(start_.video);
-        } else if (only_active_) {
-            if (const auto only = only_video()) {
-                video = source_for(*only);
-            }
+        } else if (const auto only = only_video_for(*group)) {
+            video = source_for(*only);
         } else if (const auto kept = carry_over_.find(group->letter); kept != carry_over_.end()) {
             video = kept->second;  // its letter played this before it was rebuilt
         } else if (first) {
@@ -534,7 +616,8 @@ void App::start_players() {
 
 void App::start_player(Group& group, const VideoSource& video) {
     VideoEngine::NextVideo next;  // empty = no rotation: loop the one video
-    if (start_.video.empty() && !only_active_) {
+    group.only = only_video_for(group).has_value();
+    if (start_.video.empty() && !group.only) {
         next = next_video_function(&group);
     }
     try {
@@ -545,8 +628,8 @@ void App::start_player(Group& group, const VideoSource& video) {
         for (std::size_t i = 0; i < group.covered.size(); ++i) {
             group.engine->set_covered(i, group.covered[i]);
         }
-        group.engine->play(video, group.paused, interval(), std::move(next),
-                           group.offset * interval());
+        group.engine->play(video, group.paused, interval_for(group), std::move(next),
+                           group.offset * interval_for(group));
         group.playing = true;
         update_release();  // already covered at the start (a game was running): count from now
     } catch (const std::exception& e) {
@@ -561,14 +644,30 @@ void App::restart_from_folder() {
         return;
     }
     apply_rotation();
+    // Not avoiding what the monitors show now: that is the old playlist. A group's own "only"
+    // video is reserved for it.
     std::vector<std::filesystem::path> taken;
+    std::optional<VideoSource> next_first = first;
+    for (const auto& group : groups_) {
+        if (const auto only = only_video_for(*group); only && settings_.only_video.empty()) {
+            taken.push_back(*only);
+        }
+    }
+    if (next_first && std::find(taken.begin(), taken.end(), next_first->file) != taken.end()) {
+        next_first.reset();
+    }
     for (const auto& group : groups_) {
         if (!group->playing) {
             continue;
         }
-        // Not avoiding what the monitors show now: that is the old playlist.
-        const std::optional<VideoSource> video =
-            only_active_ || taken.empty() ? first : pick_video(nullptr, taken);
+        std::optional<VideoSource> video;
+        if (const auto only = only_video_for(*group)) {
+            video = source_for(*only);
+        } else if (next_first) {
+            video = std::exchange(next_first, std::nullopt);
+        } else {
+            video = pick_video(nullptr, taken);
+        }
         if (video) {
             taken.push_back(video->file);
             group->engine->switch_now(*video);
@@ -603,16 +702,12 @@ void App::rescan_folder() {
             group->engine->retry();
         }
     }
-    // The "only" video was added to or deleted from the folder: play it, or rotate again.
-    if (!previewing_ && only_video().has_value() != only_active_) {
-        apply_rotation();
-        if (const auto only = only_video()) {
-            for (const auto& group : groups_) {
-                if (group->playing) {
-                    group->engine->switch_now(*source_for(*only));
-                }
-            }
-        }
+    // An "only" video was added to or deleted from the folder: play it, or rotate again.
+    const bool pins_changed = std::any_of(groups_.begin(), groups_.end(), [this](const auto& group) {
+        return only_video_for(*group).has_value() != group->only;
+    });
+    if (!previewing_ && pins_changed) {
+        apply_pins();
     }
     start_players();  // a group that had nothing to play (more groups than videos)
 }
@@ -668,7 +763,12 @@ void App::apply_settings(const Settings& changed) {
         }
         // Spread the switches again from now, with the new timers.
         for (const auto& group : groups_) {
-            group->engine->restart_clock(group->offset * interval());
+            group->engine->restart_clock(group->offset * interval_for(*group));
+        }
+        // A group on another timer may have another duration now. After the clocks restart:
+        // with the old clock a switch could look due and load a video for nothing.
+        if (!command_line_decides() && any_playing()) {
+            apply_rotation();
         }
     }
     if (command_line_decides()) {
@@ -684,8 +784,12 @@ void App::apply_settings(const Settings& changed) {
         }
         return;
     }
+    if (old.only_videos != changed.only_videos && any_playing()) {
+        apply_pins();  // only the groups whose "only" video changed switch
+    }
     if (any_playing() && (old.interval != changed.interval ||
-                          old.wait_for_loop_end != changed.wait_for_loop_end)) {
+                          old.wait_for_loop_end != changed.wait_for_loop_end ||
+                          old.timer_durations != changed.timer_durations)) {
         apply_rotation();
     }
     if (old.loops != changed.loops || old.compatible_decoding != changed.compatible_decoding) {
@@ -739,6 +843,9 @@ void App::open_settings_window() {
             [this](const std::filesystem::path& file, const LoopSetting& loop, bool compatible) {
                 preview({file, loop, compatible});
             },
+            [this](const std::wstring& name, const std::optional<std::wstring>& letter) {
+                play_now(name, letter);
+            },
             [this](bool muted, int volume) { apply_audio(muted, volume); },
             [this] { settings_window_closed(); });
     }
@@ -776,7 +883,8 @@ void App::preview(const VideoSource& video) {
 
 bool App::can_skip() const {
     const bool rotating =
-        any_playing() && start_.video.empty() && !previewing_ && !only_active_ && playlist_;
+        std::any_of(groups_.begin(), groups_.end(), [](const auto& g) { return g->playing && !g->only; }) &&
+        start_.video.empty() && !previewing_ && playlist_;
     return Rotation::can_skip(rotating, playlist_ ? playlist_->size() : 0);
 }
 
@@ -826,7 +934,7 @@ void App::end_preview() {
         std::optional<VideoSource> video;
         if (!start_.video.empty()) {
             video = source_for(start_.video);
-        } else if (const auto only = only_video()) {
+        } else if (const auto only = only_video_for(*group)) {
             video = source_for(*only);
         } else if (group->before_preview) {
             video = source_for(group->before_preview->file);

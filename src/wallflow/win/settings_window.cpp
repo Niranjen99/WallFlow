@@ -75,8 +75,11 @@ enum ControlId : int {
     kTogether,
     kAdvanced,
     kMemorySaving,
+    kPlayNow,
+    kOnlyChoice,
     kMonitorLetter = 300,  // + monitor index
     kGroupTimer = 400,     // + group index
+    kGroupSeconds = 500,   // + group index
 };
 
 // Client area size in pixels at 100% scaling (96 DPI); scale() converts.
@@ -110,6 +113,17 @@ constexpr wchar_t kCompatibleTooltip[] =
     L"some videos wrongly through DirectX. Decodes it with Vulkan instead, which costs a little "
     L"more (measured with a 4K video on an RTX 3070: about +1.5% CPU, +250 MB).";
 constexpr wchar_t kOnlyTooltip[] = L"No rotation: this video loops until you turn this off.";
+constexpr wchar_t kOnlyChoiceTooltip[] =
+    L"No rotation where it plays: this video loops until you turn this off.\n\n"
+    L"On all monitors: every monitor plays it. On one monitor (or group): only those loop it, "
+    L"the others keep rotating.";
+constexpr wchar_t kPlayNowTooltip[] =
+    L"Plays this video now, on all monitors or one (with 2+ monitors a menu asks), and the "
+    L"rotation goes on from it. Not a setting: nothing to apply.";
+constexpr wchar_t kTimerSecondsTooltip[] =
+    L"How long each video plays on this timer, in seconds. Empty: the Duration.\n\n"
+    L"Timers with different seconds sometimes switch at the same moment, which uses more CPU, "
+    L"GPU and memory at once (like switching all groups at the same time).";
 constexpr wchar_t kTogetherTooltip[] =
     L"On: all groups load and switch at the same moment, which uses more CPU, GPU and memory "
     L"at once.\n\nOff (lighter): the switches are spread out over the duration.";
@@ -180,11 +194,12 @@ HICON load_app_icon(int size) {
 
 }  // namespace
 
-SettingsWindow::SettingsWindow(HINSTANCE instance, ChangeHandler on_change,
-                               PreviewHandler on_preview, AudioHandler on_audio, Action on_closed)
+SettingsWindow::SettingsWindow(HINSTANCE instance, ChangeHandler on_change, PreviewHandler on_preview,
+                               PlayNowHandler on_play_now, AudioHandler on_audio, Action on_closed)
     : instance_(instance),
       on_change_(std::move(on_change)),
       on_preview_(std::move(on_preview)),
+      on_play_now_(std::move(on_play_now)),
       on_audio_(std::move(on_audio)),
       on_closed_(std::move(on_closed)) {
     // The list view and the slider live in comctl32; this registers their window classes.
@@ -409,7 +424,11 @@ void SettingsWindow::create_controls() {
     reset_loop_ = add(WC_BUTTONW, L"Reset", BS_PUSHBUTTON | WS_TABSTOP, kResetLoop);
     compatible_ = add(WC_BUTTONW, L"Compatible decoding", toggle, kCompatible);
     preview_ = add(WC_BUTTONW, L"Preview", BS_PUSHBUTTON | WS_TABSTOP, kPreview);
+    play_now_ = add(WC_BUTTONW, L"Play now", BS_PUSHBUTTON | WS_TABSTOP, kPlayNow);
     only_ = add(WC_BUTTONW, L"Play only this video", toggle, kOnlyVideo);
+    // With 2+ monitors the switch is replaced by a drop-down (refresh_monitors shows one).
+    only_label_ = add(WC_STATICW, L"Play only this video", label | SS_NOTIFY);
+    only_choice_ = add(WC_COMBOBOXW, L"", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, kOnlyChoice);
     status_ = add(WC_STATICW, L"", label);
     version_ = add(WC_STATICW, (L"Version " + std::wstring(version())).c_str(), label);
     apply_ = add(WC_BUTTONW, L"Apply", BS_PUSHBUTTON | WS_TABSTOP, kApply);
@@ -421,7 +440,7 @@ void SettingsWindow::create_controls() {
     layout_ = add(WC_STATICW, L"", SS_OWNERDRAW);  // the picture of the monitors, draw_layout
     together_ = add(WC_BUTTONW, L"Switch all groups at the same time", toggle, kTogether);
     advanced_ = add(WC_BUTTONW, L"Advanced timing", BS_OWNERDRAW | WS_TABSTOP, kAdvanced);
-    advanced_hint_ = add(WC_STATICW, L"Same timer = same moment. Timers are spread out over the duration.", label);
+    advanced_hint_ = add(WC_STATICW, L"Same timer = same moment. Empty seconds: the Duration.", label);
 
     for (HWND heading : {folder_heading_, videos_heading_, monitors_heading_}) {
         ::SendMessageW(heading, WM_SETFONT, reinterpret_cast<WPARAM>(heading_font_.get()), FALSE);
@@ -433,7 +452,12 @@ void SettingsWindow::create_controls() {
                                  instance_, nullptr);
     ::SendMessageW(tooltip_, TTM_SETMAXTIPWIDTH, 0, scale(320));
     ::SendMessageW(tooltip_, TTM_SETDELAYTIME, TTDT_AUTOPOP, 20000);
-    for (HWND tool : {loop_start_label_, loop_start_, loop_end_label_, loop_end_}) {
+    const std::pair<HWND, const wchar_t*> control_tips[] = {
+        {loop_start_label_, kLoopTooltip}, {loop_start_, kLoopTooltip},
+        {loop_end_label_, kLoopTooltip},    {loop_end_, kLoopTooltip},
+        {only_label_, kOnlyChoiceTooltip},  {only_choice_, kOnlyChoiceTooltip},
+        {play_now_, kPlayNowTooltip}};
+    for (const auto& [tool, text] : control_tips) {
         TOOLINFOW info{};
         info.cbSize = sizeof info;
         // TTF_IDISHWND: the tool is the whole control; TTF_SUBCLASS: the tooltip watches the
@@ -441,7 +465,7 @@ void SettingsWindow::create_controls() {
         info.uFlags = TTF_IDISHWND | TTF_SUBCLASS;
         info.hwnd = hwnd_;
         info.uId = reinterpret_cast<UINT_PTR>(tool);
-        info.lpszText = const_cast<wchar_t*>(kLoopTooltip);
+        info.lpszText = const_cast<wchar_t*>(text);
         ::SendMessageW(tooltip_, TTM_ADDTOOLW, 0, reinterpret_cast<LPARAM>(&info));
     }
     // The two per-video switches are disabled until a video is picked, and a disabled control
@@ -524,7 +548,10 @@ void SettingsWindow::layout() {
     place(reset_loop_, right - 110, 491, 110, 28);
     place(compatible_, m, 524, 360, row);
     place(preview_, right - 110, 523, 110, 28);
-    place(only_, m, 556, 360, row);
+    place(play_now_, right - 110, 555, 110, 28);
+    place(only_, m, 556, 300, row);
+    place(only_label_, m, 556, 134, row);
+    place(only_choice_, m + 138, 557, 200, 240);  // a combo box's height includes its list
 
     // The bottom rows span the whole window (both columns with 2+ monitors).
     const int bottom = height_ > 0 ? height_ : kHeight;
@@ -555,10 +582,11 @@ void SettingsWindow::layout() {
         for (std::size_t i = 0; i < group_rows_.size(); ++i) {
             const GroupRow& r = group_rows_[i];
             const int y = col.groups_top + static_cast<int>(i) * kMonitorRow;
-            place(r.name, c, y, 90, row);
-            place(r.monitors, c + 94, y, 194, row);
-            place(r.timer_label, c + 292, y, 44, row);
-            place(r.timer, c + 340, y + 1, 96, 240);
+            place(r.name, c, y, 80, row);
+            place(r.monitors, c + 84, y, 150, row);
+            place(r.timer, c + 240, y + 1, 96, 240);
+            place(r.seconds, c + 344, y, 64, row);
+            place(r.unit, c + 412, y, 24, row);
         }
     }
 
@@ -593,7 +621,11 @@ void SettingsWindow::layout() {
     ListView_SetColumnWidth(list_, 3, decoding_column);
 
     // Inner padding for the text fields.
-    for (HWND edit : {folder_, interval_, loop_start_, loop_end_}) {
+    std::vector<HWND> edits{folder_, interval_, loop_start_, loop_end_};
+    for (const GroupRow& r : group_rows_) {
+        edits.push_back(r.seconds);
+    }
+    for (HWND edit : edits) {
         ::SendMessageW(edit, EM_SETMARGINS, EC_LEFTMARGIN | EC_RIGHTMARGIN, MAKELPARAM(scale(4), scale(4)));
     }
     ::InvalidateRect(hwnd_, nullptr, TRUE);
@@ -614,7 +646,7 @@ void SettingsWindow::apply_theme() {
     // Theme classes with a "DarkMode_" prefix are the dark versions of the standard ones,
     // the same ones File Explorer uses. nullptr = back to the control's normal theme.
     const wchar_t* button_theme = dark_ ? L"DarkMode_Explorer" : nullptr;
-    for (HWND button : {browse_, reset_loop_, preview_, apply_}) {
+    for (HWND button : {browse_, reset_loop_, preview_, play_now_, apply_}) {
         ::SetWindowTheme(button, button_theme, nullptr);
     }
     for (HWND edit : {folder_, interval_, loop_start_, loop_end_}) {
@@ -659,6 +691,11 @@ bool SettingsWindow::fields_edited() const {
     // focus out of the field. apply() checks and stores the fields first.
     if (text_of(interval_) != seconds_text(settings_.interval)) {
         return true;
+    }
+    for (const GroupRow& r : group_rows_) {
+        if (text_of(r.seconds) != timer_seconds_text(r.timer_number)) {
+            return true;
+        }
     }
     const int row = selected_row();
     return row >= 0 && (text_of(loop_start_) != rows_[row].start || text_of(loop_end_) != rows_[row].end);
@@ -719,11 +756,13 @@ void SettingsWindow::show_selected_loop() {
     const bool any = row >= 0;
     ::SetWindowTextW(loop_start_, any ? rows_[row].start.c_str() : L"");
     ::SetWindowTextW(loop_end_, any ? rows_[row].end.c_str() : L"");
-    for (HWND control : {loop_start_, loop_end_, reset_loop_, compatible_, preview_, only_}) {
+    for (HWND control : {loop_start_, loop_end_, reset_loop_, compatible_, preview_, play_now_, only_,
+                         only_choice_}) {
         ::EnableWindow(control, any);
     }
     ::InvalidateRect(compatible_, nullptr, FALSE);
     ::InvalidateRect(only_, nullptr, FALSE);
+    fill_only_choice();
 }
 
 void SettingsWindow::set_status(const std::wstring& text, bool error) {
@@ -768,7 +807,7 @@ void SettingsWindow::changed(const std::wstring& status) {
 
 bool SettingsWindow::apply() {
     // Fields that were typed in but not left yet count too.
-    if (!commit_interval() || !commit_loop()) {
+    if (!commit_interval() || !commit_loop() || !commit_timer_seconds()) {
         return false;  // the red message says what is wrong; nothing is applied
     }
     if (settings_ == applied_) {
@@ -785,7 +824,7 @@ bool SettingsWindow::apply() {
 
 void SettingsWindow::close_asking() {
     // Also catches text typed into a field that was not left yet.
-    const bool fields_ok = commit_interval() && commit_loop();
+    const bool fields_ok = commit_interval() && commit_loop() && commit_timer_seconds();
     if (!fields_ok || settings_ != applied_) {
         const int answer = ::MessageBoxW(hwnd_, L"Apply your changes before closing?", L"WallFlow settings",
                                          MB_YESNOCANCEL | MB_ICONQUESTION);
@@ -838,6 +877,14 @@ void SettingsWindow::on_command(int id, int code) {
         case kPreview:
             preview();
             break;
+        case kPlayNow:
+            play_now();
+            break;
+        case kOnlyChoice:
+            if (code == CBN_SELCHANGE) {
+                pick_only_choice();
+            }
+            break;
         case kIdentify:
             identify();
             break;
@@ -861,6 +908,12 @@ void SettingsWindow::on_command(int id, int code) {
             } else if (code == CBN_SELCHANGE && id >= kGroupTimer &&
                        id < kGroupTimer + static_cast<int>(group_rows_.size())) {
                 pick_timer(static_cast<std::size_t>(id - kGroupTimer));
+            } else if (id >= kGroupSeconds && id < kGroupSeconds + static_cast<int>(group_rows_.size())) {
+                if (code == EN_KILLFOCUS) {
+                    commit_timer_seconds();
+                } else if (code == EN_CHANGE) {
+                    update_apply_button();
+                }
             }
             break;
     }
@@ -955,6 +1008,44 @@ bool SettingsWindow::commit_interval() {
     if (*field.seconds != settings_.interval) {
         settings_.interval = *field.seconds;
         changed(L"Each video plays for " + seconds_text(*field.seconds) + L" seconds.");
+        refresh_monitors();  // the timers' empty seconds fields show the Duration
+    }
+    return true;
+}
+
+std::wstring SettingsWindow::timer_seconds_text(int timer) const {
+    const auto own = settings_.timer_durations.find(timer);
+    return own != settings_.timer_durations.end() ? seconds_text(own->second) : std::wstring();
+}
+
+bool SettingsWindow::commit_timer_seconds() {
+    Settings next = settings_;
+    std::wstring status;
+    for (const GroupRow& r : group_rows_) {
+        const std::wstring text = text_of(r.seconds);
+        if (text == timer_seconds_text(r.timer_number)) {
+            continue;  // unchanged (another row on the same timer may have changed it)
+        }
+        const std::wstring timer = L"Timer " + std::to_wstring(r.timer_number);
+        if (text.empty()) {
+            next.timer_durations.erase(r.timer_number);
+            status = timer + L" uses the Duration again.";
+            continue;
+        }
+        const IntervalField field = read_interval(text);
+        if (!field.seconds) {
+            set_status(timer + L": " + field.error, true);
+            return false;
+        }
+        next.timer_durations[r.timer_number] = *field.seconds;
+        status = timer + L": each video plays " + seconds_text(*field.seconds) + L" seconds.";
+    }
+    if (next != settings_) {
+        settings_ = std::move(next);
+        refresh_monitors();  // rows on the same timer show the new value too
+        changed(status);
+    } else if (status_error_) {
+        set_status(L"", false);  // the mistake was fixed
     }
     return true;
 }
@@ -1017,7 +1108,125 @@ void SettingsWindow::preview() {
     }
     const VideoRow& video = rows_[row];
     on_preview_(settings_.folder / video.name, settings_.loop_for(video.name), video.compatible);
-    set_status(L"Showing " + video.name + L" on the desktop. Apply or Close to go back.", false);
+    set_status(L"Showing " + video.name + L" on the desktop. Apply or close the window to go back.", false);
+}
+
+void SettingsWindow::play_now() {
+    const int row = selected_row();
+    if (row < 0 || !on_play_now_) {
+        return;
+    }
+    const std::wstring name = rows_[row].name;
+    if (settings_.folder != applied_.folder) {
+        set_status(L"Apply the new folder first: Play now plays from the folder in use.", true);
+        return;
+    }
+    // What plays now is what was applied: those groups, and their "only" videos.
+    const std::vector<MonitorGroup> groups = plan_groups(monitors_, applied_);
+    auto alone = [this](const MonitorGroup& group) { return !applied_.only_video_for(group.letter).empty(); };
+    const bool all_alone = !groups.empty() && std::all_of(groups.begin(), groups.end(), alone);
+    if (all_alone) {
+        set_status(L"Play only this video is on: turn it off (and apply) to play another.", true);
+        return;
+    }
+    std::optional<std::wstring> letter;
+    std::wstring where = L"";
+    if (groups.size() > 1) {
+        constexpr UINT kAll = 1;
+        constexpr UINT kFirstGroup = 2;
+        HMENU menu = ::CreatePopupMenu();
+        ::AppendMenuW(menu, MF_STRING, kAll, L"All monitors");
+        ::AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+        for (std::size_t k = 0; k < groups.size(); ++k) {
+            const std::wstring text =
+                group_monitors_text(groups[k]) + (alone(groups[k]) ? L" (plays only one video)" : L"");
+            ::AppendMenuW(menu, MF_STRING | (alone(groups[k]) ? MF_GRAYED : 0), kFirstGroup + k, text.c_str());
+        }
+        RECT button{};
+        ::GetWindowRect(play_now_, &button);
+        // TPM_RETURNCMD: returns the picked item's id (0 = closed without a pick) instead of
+        // sending WM_COMMAND, so the pick is handled right here.
+        const UINT chosen = static_cast<UINT>(::TrackPopupMenu(
+            menu, TPM_RETURNCMD | TPM_NONOTIFY | TPM_LEFTALIGN | TPM_TOPALIGN, button.left, button.bottom, 0,
+            hwnd_, nullptr));
+        ::DestroyMenu(menu);
+        if (chosen == 0) {
+            return;
+        }
+        if (chosen >= kFirstGroup) {
+            letter = groups[chosen - kFirstGroup].letter;
+            where = L" on " + group_monitors_text(groups[chosen - kFirstGroup]);
+        } else {
+            where = L" on all monitors";
+        }
+    }
+    on_play_now_(name, letter);
+    set_status(L"Playing " + name + where + L" now. The rotation goes on from it.", false);
+}
+
+void SettingsWindow::fill_only_choice() {
+    if (!has_monitors()) {
+        return;  // one monitor: the switch
+    }
+    const int row = selected_row();
+    const std::vector<MonitorGroup> groups = plan_groups(monitors_, settings_);
+    ::SendMessageW(only_choice_, CB_RESETCONTENT, 0, 0);
+    only_letters_.clear();
+    auto item = [this](const std::wstring& text) {
+        ::SendMessageW(only_choice_, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(text.c_str()));
+    };
+    item(L"Off");
+    item(L"On all monitors");
+    if (groups.size() > 1) {
+        for (const MonitorGroup& group : groups) {
+            item(L"On " + group_monitors_text(group));
+            only_letters_.push_back(group.letter);
+        }
+    }
+    int index = 0;
+    if (row >= 0) {
+        if (const auto choice = only_choice(settings_, rows_[row].name)) {
+            if (choice->empty()) {
+                index = 1;
+            } else {
+                const auto at = std::find(only_letters_.begin(), only_letters_.end(), *choice);
+                if (at == only_letters_.end()) {
+                    // A letter no monitor has now (settings.json, or a monitor unplugged).
+                    item(L"On Video " + *choice + L" (no monitor now)");
+                    only_letters_.push_back(*choice);
+                    index = static_cast<int>(only_letters_.size()) + 1;
+                } else {
+                    index = static_cast<int>(at - only_letters_.begin()) + 2;
+                }
+            }
+        }
+    }
+    ::SendMessageW(only_choice_, CB_SETCURSEL, static_cast<WPARAM>(index), 0);
+}
+
+void SettingsWindow::pick_only_choice() {
+    const int row = selected_row();
+    if (row < 0) {
+        return;
+    }
+    const auto index = static_cast<int>(::SendMessageW(only_choice_, CB_GETCURSEL, 0, 0));
+    std::optional<std::wstring> choice;
+    std::wstring status = L"All videos in the folder will play again.";
+    if (index == 1) {
+        choice = std::wstring();
+        status = L"Only this video will play, on all monitors.";
+    } else if (index >= 2 && index - 2 < static_cast<int>(only_letters_.size())) {
+        choice = only_letters_[static_cast<std::size_t>(index - 2)];
+        status = L"Only this video will play on Video " + *choice + L"; the others rotate.";
+    }
+    set_only_choice(settings_, rows_[row].name, choice);
+    refresh_only_marks(rows_, settings_);
+    for (int i = 0; i < static_cast<int>(rows_.size()); ++i) {
+        std::wstring options = options_text(rows_[i]);
+        ListView_SetItemText(list_, i, 3, options.data());
+    }
+    update_rotation_controls();
+    changed(status);
 }
 
 void SettingsWindow::browse_folder() {
@@ -1322,7 +1531,12 @@ void SettingsWindow::rebuild_monitor_rows() {
 
 void SettingsWindow::destroy_group_rows() {
     for (const GroupRow& r : group_rows_) {
-        for (HWND control : {r.name, r.monitors, r.timer_label, r.timer}) {
+        TOOLINFOW info{};
+        info.cbSize = sizeof info;
+        info.hwnd = hwnd_;
+        info.uId = reinterpret_cast<UINT_PTR>(r.seconds);
+        ::SendMessageW(tooltip_, TTM_DELTOOLW, 0, reinterpret_cast<LPARAM>(&info));
+        for (HWND control : {r.name, r.monitors, r.timer, r.seconds, r.unit}) {
             ::DestroyWindow(control);
         }
     }
@@ -1334,9 +1548,11 @@ void SettingsWindow::refresh_monitors() {
         return;
     }
     const bool show = has_monitors();
-    for (HWND control : {monitors_heading_, identify_, layout_, together_, advanced_}) {
+    for (HWND control : {monitors_heading_, identify_, layout_, together_, advanced_, only_label_, only_choice_}) {
         ::ShowWindow(control, show ? SW_SHOWNA : SW_HIDE);
     }
+    ::ShowWindow(only_, show ? SW_HIDE : SW_SHOWNA);  // one monitor: the switch, as before
+    fill_only_choice();
     if (!show) {
         destroy_group_rows();
         ::ShowWindow(advanced_hint_, SW_HIDE);
@@ -1375,17 +1591,36 @@ void SettingsWindow::refresh_monitors() {
             r.letter = groups[k].letter;
             r.name = add(WC_STATICW, (L"Video " + r.letter).c_str(), SS_OWNERDRAW);
             r.monitors = add(WC_STATICW, L"", label);
-            r.timer_label = add(WC_STATICW, L"Timer", label);
             r.timer = add(WC_COMBOBOXW, L"", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP,
                           kGroupTimer + static_cast<int>(k));
+            r.seconds = add(WC_EDITW, L"", ES_AUTOHSCROLL | WS_TABSTOP, kGroupSeconds + static_cast<int>(k),
+                            WS_EX_CLIENTEDGE);
+            // Whole seconds or minutes:seconds, like the Duration field.
+            ::SetWindowSubclass(r.seconds, &SettingsWindow::time_field_proc, 1, FALSE);
+            r.unit = add(WC_STATICW, L"s", label);
+            TOOLINFOW info{};
+            info.cbSize = sizeof info;
+            info.uFlags = TTF_IDISHWND | TTF_SUBCLASS;
+            info.hwnd = hwnd_;
+            info.uId = reinterpret_cast<UINT_PTR>(r.seconds);
+            info.lpszText = const_cast<wchar_t*>(kTimerSecondsTooltip);
+            ::SendMessageW(tooltip_, TTM_ADDTOOLW, 0, reinterpret_cast<LPARAM>(&info));
             group_rows_.push_back(r);
         }
         theme_monitor_controls();
     }
     // Timers 1..(number of groups): enough for every group to have its own.
+    // The empty seconds fields show the Duration in grey (a "cue banner").
+    const std::wstring duration = seconds_text(settings_.interval);
     for (std::size_t k = 0; k < groups.size(); ++k) {
-        const GroupRow& r = group_rows_[k];
+        GroupRow& r = group_rows_[k];
+        r.timer_number = groups[k].timer;
         ::SetWindowTextW(r.monitors, group_monitors_text(groups[k]).c_str());
+        const std::wstring seconds = timer_seconds_text(r.timer_number);
+        if (text_of(r.seconds) != seconds) {
+            ::SetWindowTextW(r.seconds, seconds.c_str());
+        }
+        ::SendMessageW(r.seconds, EM_SETCUEBANNER, TRUE, reinterpret_cast<LPARAM>(duration.c_str()));
         ::SendMessageW(r.timer, CB_RESETCONTENT, 0, 0);
         const int count = std::max(static_cast<int>(groups.size()), groups[k].timer);
         for (int t = 1; t <= count; ++t) {
@@ -1403,7 +1638,7 @@ void SettingsWindow::refresh_monitors() {
     const bool open = panel_open();
     ::ShowWindow(advanced_hint_, open ? SW_SHOWNA : SW_HIDE);
     for (const GroupRow& r : group_rows_) {
-        for (HWND control : {r.name, r.monitors, r.timer_label, r.timer}) {
+        for (HWND control : {r.name, r.monitors, r.timer, r.seconds, r.unit}) {
             ::ShowWindow(control, open ? SW_SHOWNA : SW_HIDE);
         }
     }
@@ -1421,15 +1656,17 @@ void SettingsWindow::theme_monitor_controls() {
     for (const MonitorRow& r : monitor_rows_) {
         combo_theme(r.letter);
     }
+    combo_theme(only_choice_);
     for (const GroupRow& r : group_rows_) {
         combo_theme(r.timer);
+        combo_theme(r.seconds);  // an edit: DarkMode_CFD is the dark text field too
     }
 }
 
 void SettingsWindow::fix_tab_order() {
     // Tab moves through the controls in z-order. Ours were created after Apply and Close, so
     // chain them in after the last per-video control instead.
-    HWND after = only_;
+    HWND after = only_choice_;
     auto next = [&after](HWND control) {
         ::SetWindowPos(control, after, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
         after = control;
@@ -1446,7 +1683,7 @@ void SettingsWindow::fix_tab_order() {
     next(advanced_);
     next(advanced_hint_);
     for (const GroupRow& r : group_rows_) {
-        for (HWND control : {r.name, r.monitors, r.timer_label, r.timer}) {
+        for (HWND control : {r.name, r.monitors, r.timer, r.seconds, r.unit}) {
             next(control);
         }
     }

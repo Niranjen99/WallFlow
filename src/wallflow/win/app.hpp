@@ -50,6 +50,7 @@ private:
     struct Group {
         std::wstring letter;
         std::vector<MonitorInfo> monitors;  // in display order
+        int timer = 1;      // groups on the same timer switch at the same moment (plan_groups)
         double offset = 0;  // its first switch comes offset x interval later (plan_groups)
         UINT_PTR preload_timer = 0;  // WM_TIMER ids of this engine's timers
         UINT_PTR sync_timer = 0;
@@ -58,6 +59,7 @@ private:
         std::unique_ptr<VideoEngine> engine;
         bool playing = false;  // play() was called
         bool paused = false;   // what was last sent to the engine (set_paused)
+        bool only = false;     // plays only one video, no rotation (only_video_for)
         std::vector<bool> covered;  // per monitor: a maximized or full-screen window covers it
         std::optional<VideoSource> before_preview;  // what played when a preview started
 
@@ -81,6 +83,8 @@ private:
     [[nodiscard]] bool command_line_decides() const;
     [[nodiscard]] std::filesystem::path folder() const;
     [[nodiscard]] double interval() const;
+    // How long a video plays on this group: its timer's own duration, or the interval.
+    [[nodiscard]] double interval_for(const Group& group) const;
     [[nodiscard]] std::optional<VideoSource> source_for(const std::filesystem::path& video) const;
     // (Re)builds the playlist and the folder watcher for folder(). Returns the first video.
     std::optional<VideoSource> open_folder();
@@ -110,8 +114,18 @@ private:
     void next_wallpaper(std::optional<std::size_t> group = std::nullopt);
     // "Monitor 2" / "Monitors 1 + 3": a group's name in the tray menu.
     [[nodiscard]] std::wstring group_title(const Group& group) const;
-    // The video to play alone (settings "only_video"), if it is set and in the folder.
+    // The video to play alone on all monitors (settings "only_video"), if it is set and in
+    // the folder.
     [[nodiscard]] std::optional<std::filesystem::path> only_video() const;
+    // The video `group` plays alone (only_video, else its "only_videos" entry), if it is set
+    // and in the folder.
+    [[nodiscard]] std::optional<std::filesystem::path> only_video_for(const Group& group) const;
+    // "Play now" from the settings window: the video named `name` (in the folder) plays now on
+    // every group, or on the group with Video `letter`; the rotation goes on from it. Groups
+    // that play only one video keep it.
+    void play_now(const std::wstring& name, const std::optional<std::wstring>& letter);
+    // only_videos changed: groups that now play only one video switch to it, the others rotate.
+    void apply_pins();
     // Tells the engines what comes next: nothing (only one video) or the folder's playlist.
     void apply_rotation();
     // The settings window closed: end a preview, and go back to the applied audio (the window
@@ -185,7 +199,6 @@ private:
     bool attached_ = false;  // the last attach of all groups succeeded
     bool quitting_ = false;  // the controller window is gone: leave the message loop
     bool previewing_ = false;
-    bool only_active_ = false;  // playing only_video(), with no rotation
 
     std::unique_ptr<WindowEvents> events_;
     HPOWERNOTIFY display_notify_ = nullptr;

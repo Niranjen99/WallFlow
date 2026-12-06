@@ -42,12 +42,16 @@ public:
     using PreviewHandler =
         std::function<void(const std::filesystem::path& file, const LoopSetting& loop, bool compatible)>;
     using AudioHandler = std::function<void(bool muted, int volume)>;
+    // "Play now": the video named `name` (in the applied folder) on every group of monitors,
+    // or only on the group with Video `letter`.
+    using PlayNowHandler =
+        std::function<void(const std::wstring& name, const std::optional<std::wstring>& letter)>;
 
-    // on_preview: show a video on the desktop now (not applied); on_audio: mute/volume moved
-    // (heard at once, not applied); on_closed: the window closed (end a preview, undo
-    // audio that was not applied).
-    SettingsWindow(HINSTANCE instance, ChangeHandler on_change,
-                   PreviewHandler on_preview, AudioHandler on_audio, Action on_closed);
+    // on_preview: show a video on the desktop now (not applied); on_play_now: play a video now
+    // and rotate on from it (not a setting); on_audio: mute/volume moved (heard at once, not
+    // applied); on_closed: the window closed (end a preview, undo audio that was not applied).
+    SettingsWindow(HINSTANCE instance, ChangeHandler on_change, PreviewHandler on_preview,
+                   PlayNowHandler on_play_now, AudioHandler on_audio, Action on_closed);
     ~SettingsWindow();
 
     SettingsWindow(const SettingsWindow&) = delete;
@@ -91,7 +95,8 @@ private:
     };
     struct GroupRow {
         std::wstring letter;
-        HWND name = nullptr, monitors = nullptr, timer_label = nullptr, timer = nullptr;
+        int timer_number = 1;  // the timer it is on (settings_): `seconds` edits that timer
+        HWND name = nullptr, monitors = nullptr, timer = nullptr, seconds = nullptr, unit = nullptr;
     };
     // Where the Monitors section's parts go (y at 96 DPI); see column().
     struct Column {
@@ -113,6 +118,11 @@ private:
     void on_command(int id, int code);
     bool commit_interval();
     bool commit_loop();
+    // The seconds fields of the timers (Advanced timing): stores what was typed. A field left
+    // empty means the timer uses the Duration.
+    bool commit_timer_seconds();
+    // The seconds a group row's field should show: its timer's own duration, or empty.
+    [[nodiscard]] std::wstring timer_seconds_text(int timer) const;
     bool apply();
     void close_asking();
     void update_apply_button();
@@ -120,6 +130,12 @@ private:
     [[nodiscard]] bool fields_edited() const;
     void clear_loop();
     void preview();
+    // "Play now": with several groups a menu asks where (all monitors or one group).
+    void play_now();
+    // "Play only this video" with 2+ monitors is a drop-down (off, all monitors, one group):
+    // fills it for the selected video, and handles a pick.
+    void fill_only_choice();
+    void pick_only_choice();
     // Greys out the interval and shuffle while one video plays alone (they do nothing then).
     void update_rotation_controls();
     void browse_folder();
@@ -160,6 +176,7 @@ private:
     HINSTANCE instance_;
     ChangeHandler on_change_;
     PreviewHandler on_preview_;
+    PlayNowHandler on_play_now_;
     AudioHandler on_audio_;
     Action on_closed_;
     Settings settings_;  // shown in the window, with edits not applied yet
@@ -189,6 +206,9 @@ private:
     HWND loop_start_label_ = nullptr, loop_start_ = nullptr, loop_end_label_ = nullptr;
     HWND loop_end_ = nullptr, reset_loop_ = nullptr;
     HWND compatible_ = nullptr, preview_ = nullptr, only_ = nullptr, wait_loop_ = nullptr;
+    HWND play_now_ = nullptr, only_label_ = nullptr, only_choice_ = nullptr;
+    // The Video letter of each group item in only_choice_ (items 2, 3, ...).
+    std::vector<std::wstring> only_letters_;
     HWND status_ = nullptr, apply_ = nullptr;
     HWND version_ = nullptr;
     HWND tooltip_ = nullptr;

@@ -515,14 +515,14 @@ void VideoEngine::arm_switch(double delay) {
     timer_armed_ = true;
 }
 
-void VideoEngine::switch_now(const VideoSource& video) {
+void VideoEngine::switch_now(const VideoSource& video, double clock_delay) {
     if (!playing_ || gave_up_) {
         return;
     }
     if (saving_ == Saving::Released) {
         // Nothing is loaded: this video is the one reload() brings back.
         shown().video = video;
-        rotation_.start_video(now(), paused_);
+        rotation_.start_video(now(), paused_, clock_delay);
         say(L"switched (while unloaded) to " + name_of(video));
         return;
     }
@@ -534,6 +534,7 @@ void VideoEngine::switch_now(const VideoSource& video) {
     waiting().load(video);
     waiting_is_switch_ = true;
     switch_now_ = true;
+    switch_clock_delay_ = clock_delay;
     say(L"switching now to " + name_of(video));
 }
 
@@ -673,6 +674,7 @@ void VideoEngine::prepare_waiting() {
         if (const auto next = next_(); next && *next != *on.video) {
             wait.load(*next);
             waiting_is_switch_ = true;
+            switch_clock_delay_ = 0;  // a rotation switch: a full interval
             mid_loop_switch_ = true;
             arm_switch(*due);
             say(L"preloading next video (on time): " + name_of(*next));
@@ -692,6 +694,7 @@ void VideoEngine::prepare_waiting() {
         target = next_();
     }
     waiting_is_switch_ = target.has_value() && *target != *on.video;  // one video: just loop
+    switch_clock_delay_ = 0;  // a rotation switch (or a loop restart): a full interval
     if (!waiting_is_switch_) {
         if (failures_.must_switch()) {
             // Its loop cannot restart and there is no other video: hold its last frame.
@@ -733,7 +736,7 @@ void VideoEngine::swap() {
     shown_ = 1 - shown_;
 
     if (waiting_is_switch_) {
-        rotation_.start_video(now(), paused_);
+        rotation_.start_video(now(), paused_, switch_clock_delay_);
         failures_.switched();
         say(L"switched to " + name_of(*to.video));
     } else if (saving_ == Saving::Reloading) {
@@ -743,6 +746,7 @@ void VideoEngine::swap() {
     }
     waiting_is_switch_ = false;
     switch_now_ = false;
+    switch_clock_delay_ = 0;
     mid_loop_switch_ = false;
     timer_is_switch_ = false;
     saving_ = Saving::Off;

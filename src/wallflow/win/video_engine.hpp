@@ -136,7 +136,9 @@ public:
     // Switches to `video` as soon as it is ready, without waiting for the loop end. The same
     // seamless swap: it loads into the waiting players first. Used when the settings change
     // what should play (another folder, a new loop range for the video on screen).
-    void switch_now(const VideoSource& video);
+    // The next switch comes `clock_delay` seconds after a full interval from the swap ("Play
+    // now" on all monitors keeps each group's spread offset that way).
+    void switch_now(const VideoSource& video, double clock_delay = 0);
 
     // "Next wallpaper": switches to the next video of the rotation now. If the next video is
     // already loaded (or loading) for a coming switch, that one is used, so the playlist does
@@ -233,6 +235,7 @@ private:
     bool timer_armed_ = false;
     bool waiting_is_switch_ = false;  // the waiting players hold the next video
     bool switch_now_ = false;         // swap as soon as the waiting players are ready
+    double switch_clock_delay_ = 0;   // switch_now's clock_delay, used by the swap
     bool mid_loop_switch_ = false;    // the next video swaps in on time, not at the loop end
     bool timer_is_switch_ = false;    // the armed timer swaps (instead of preloading)
     bool muted_ = true;
