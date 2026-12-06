@@ -22,6 +22,7 @@ namespace wallflow {
 //     "volume": 50,
 //     "lock_screen_picture": false,
 //     "start_with_windows": false,
+//     "memory_saving_mode": false,
 //     "videos": {
 //       "goku-hero.mp4": { "start": "0:02", "end": "0:05" },
 //       "glitchy.mp4": { "compatible_decoding": true }
@@ -42,6 +43,10 @@ struct Settings {
     int volume = 50;                 // 0 to 100, used when not muted
     bool lock_screen_picture = false;
     bool start_with_windows = false;
+    // Memory saving mode (experimental): unload the video of monitors a window has covered for
+    // a while (a game), which frees its GPU memory and some RAM. Not seamless: it comes back
+    // from its loop start, and the normal Windows wallpaper shows while it loads (about 0.6 s).
+    bool memory_saving_mode = false;
     // Loop range per video, by file name (matched ignoring case).
     std::map<std::wstring, LoopSetting> loops;
     // Videos decoded with Vulkan instead of DirectX, by file name (matched ignoring case).

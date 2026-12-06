@@ -37,6 +37,10 @@ constexpr UINT kLoopFocusMessage = WM_APP + 1;
 // Posted after a Video letter or Timer was picked: the section is rebuilt once the combo box
 // has finished handling its own selection (it may be one of the controls rebuilt).
 constexpr UINT kRefreshMonitorsMessage = WM_APP + 2;
+// Posted when something other than resize_to_fit gave the window another size: Windows does
+// that around a display change (a new DPI's suggested size, or sizes it restores when a
+// monitor comes back). The window cannot be resized by hand, so its size is always ours.
+constexpr UINT kRefitMessage = WM_APP + 3;
 
 Gdiplus::Color to_gdiplus(COLORREF color) {
     return Gdiplus::Color(255, GetRValue(color), GetGValue(color), GetBValue(color));
@@ -66,10 +70,11 @@ enum ControlId : int {
     kOnlyVideo,
     kPreview,
     kApply,
-    kClose,
-    kIdentify,
+    kIdentify = kApply + 2,  // 116 was the Close button (the title bar's X does that); the
+                             // ids after it stay the same for the test scripts
     kTogether,
     kAdvanced,
+    kMemorySaving,
     kMonitorLetter = 300,  // + monitor index
     kGroupTimer = 400,     // + group index
 };
@@ -108,10 +113,18 @@ constexpr wchar_t kOnlyTooltip[] = L"No rotation: this video loops until you tur
 constexpr wchar_t kTogetherTooltip[] =
     L"On: all groups load and switch at the same moment, which uses more CPU, GPU and memory "
     L"at once.\n\nOff (lighter): the switches are spread out over the duration.";
+constexpr wchar_t kMemorySavingTooltip[] =
+    L"Experimental, not seamless. When a game or another full-screen or maximized window has "
+    L"covered the wallpaper for 60 seconds, the video is unloaded. This frees its GPU memory "
+    L"(about 560 MB for a 4K video) and some RAM.\n\n"
+    L"When the desktop shows again, the video takes about half a second to load: your normal "
+    L"Windows wallpaper (or a black frame) may show for a split second, then the video starts "
+    L"from its loop start.";
 // Ids of the tooltip tools that cover a switch by its rectangle (see create_controls).
 constexpr UINT_PTR kCompatibleTip = 1;
 constexpr UINT_PTR kOnlyTip = 2;
 constexpr UINT_PTR kTogetherTip = 3;
+constexpr UINT_PTR kMemorySavingTip = 4;
 
 // `color` mixed into `base`: amount 0 = base, 1 = color.
 COLORREF blend(COLORREF base, COLORREF color, double amount) {
@@ -366,6 +379,7 @@ void SettingsWindow::create_controls() {
     ::SendMessageW(volume_, TBM_SETPAGESIZE, 0, 10);
     volume_value_ = add(WC_STATICW, L"", label);
     autostart_ = add(WC_BUTTONW, L"Run on startup", toggle, kStartWithWindows);
+    memory_saving_ = add(WC_BUTTONW, L"Memory saving mode", toggle, kMemorySaving);
 
     videos_heading_ = add(WC_STATICW, L"Videos", label);
     list_ = add(WC_LISTVIEWW, L"",
@@ -399,7 +413,6 @@ void SettingsWindow::create_controls() {
     status_ = add(WC_STATICW, L"", label);
     version_ = add(WC_STATICW, (L"Version " + std::wstring(version())).c_str(), label);
     apply_ = add(WC_BUTTONW, L"Apply", BS_PUSHBUTTON | WS_TABSTOP, kApply);
-    close_ = add(WC_BUTTONW, L"Close", BS_PUSHBUTTON | WS_TABSTOP, kClose);
 
     // The Monitors section's fixed parts (hidden with one monitor). The rows come and go with
     // the monitors and groups (rebuild_monitor_rows, refresh_monitors).
@@ -438,7 +451,8 @@ void SettingsWindow::create_controls() {
     const std::tuple<HWND, const wchar_t*, UINT_PTR> switch_tips[] = {
         {compatible_, kCompatibleTooltip, kCompatibleTip},
         {only_, kOnlyTooltip, kOnlyTip},
-        {together_, kTogetherTooltip, kTogetherTip}};
+        {together_, kTogetherTooltip, kTogetherTip},
+        {memory_saving_, kMemorySavingTooltip, kMemorySavingTip}};
     for (const auto& [control, text, rect_id] : switch_tips) {
         TOOLINFOW info{};
         info.cbSize = sizeof info;
@@ -499,6 +513,7 @@ void SettingsWindow::layout() {
     place(volume_, m + 186, 182, 230, row);
     place(volume_value_, m + 424, 182, 40, row);
     place(autostart_, m, 214, 300, row);
+    place(memory_saving_, m + 200, 214, 280, row);
 
     place(videos_heading_, m, 256, 400, 24);
     place(list_, m, 284, right - m, 196);
@@ -516,8 +531,7 @@ void SettingsWindow::layout() {
     const int far_right = (width_ > 0 ? width_ : kWidth) - kMargin;
     place(status_, m, bottom - 82, far_right - m, 22);
     place(version_, m, bottom - 39, 160, 22);
-    place(apply_, far_right - 96 - 10 - 96, bottom - 44, 96, 30);
-    place(close_, far_right - 96, bottom - 44, 96, 30);
+    place(apply_, far_right - 96, bottom - 44, 96, 30);
 
     if (has_monitors()) {
         // The second column: x from kWidth (the first column's right margin is the gap).
@@ -548,11 +562,11 @@ void SettingsWindow::layout() {
         }
     }
 
-    for (HWND toggle : {wait_loop_, shuffle_, mute_, autostart_, compatible_, only_, together_}) {
+    for (HWND toggle : {wait_loop_, shuffle_, mute_, autostart_, memory_saving_, compatible_, only_, together_}) {
         fit_toggle(toggle);
     }
     for (const auto& [control, id] : {std::pair{compatible_, kCompatibleTip}, std::pair{only_, kOnlyTip},
-                                      std::pair{together_, kTogetherTip}}) {
+                                      std::pair{together_, kTogetherTip}, std::pair{memory_saving_, kMemorySavingTip}}) {
         TOOLINFOW info{};
         info.cbSize = sizeof info;
         info.hwnd = hwnd_;
@@ -600,7 +614,7 @@ void SettingsWindow::apply_theme() {
     // Theme classes with a "DarkMode_" prefix are the dark versions of the standard ones,
     // the same ones File Explorer uses. nullptr = back to the control's normal theme.
     const wchar_t* button_theme = dark_ ? L"DarkMode_Explorer" : nullptr;
-    for (HWND button : {browse_, reset_loop_, preview_, apply_, close_}) {
+    for (HWND button : {browse_, reset_loop_, preview_, apply_}) {
         ::SetWindowTheme(button, button_theme, nullptr);
     }
     for (HWND edit : {folder_, interval_, loop_start_, loop_end_}) {
@@ -627,7 +641,7 @@ void SettingsWindow::fill_from_settings() {
     ::SendMessageW(volume_, TBM_SETPOS, TRUE, settings_.volume);
     ::SetWindowTextW(volume_value_, std::to_wstring(settings_.volume).c_str());
     ::EnableWindow(volume_, !settings_.mute);
-    for (HWND toggle : {wait_loop_, shuffle_, mute_, autostart_}) {
+    for (HWND toggle : {wait_loop_, shuffle_, mute_, autostart_, memory_saving_}) {
         ::InvalidateRect(toggle, nullptr, FALSE);
     }
     fill_video_list();
@@ -728,6 +742,8 @@ bool SettingsWindow::toggle_on(int id) const {
             return settings_.mute;
         case kStartWithWindows:
             return settings_.start_with_windows;
+        case kMemorySaving:
+            return settings_.memory_saving_mode;
         case kTogether:
             return timing_of(plan_groups(monitors_, settings_)) == Timing::Together;
         case kCompatible: {
@@ -792,6 +808,7 @@ void SettingsWindow::on_command(int id, int code) {
         case kShuffle:
         case kMute:
         case kStartWithWindows:
+        case kMemorySaving:
         case kCompatible:
         case kOnlyVideo:
         case kTogether:
@@ -834,8 +851,7 @@ void SettingsWindow::on_command(int id, int code) {
         case kApply:
             apply();
             break;
-        case IDCANCEL:  // Esc
-        case kClose:
+        case IDCANCEL:  // Esc still closes, like the title bar's X
             close_asking();
             break;
         default:
@@ -875,6 +891,12 @@ void SettingsWindow::toggle(int id) {
             settings_.start_with_windows = !settings_.start_with_windows;
             status = settings_.start_with_windows ? L"WallFlow will start when you log in."
                                                   : L"WallFlow will not start by itself.";
+            break;
+        case kMemorySaving:
+            settings_.memory_saving_mode = !settings_.memory_saving_mode;
+            status = settings_.memory_saving_mode
+                         ? L"Memory saving on: the video unloads after 60 s covered."
+                         : L"Memory saving off: the video stays loaded while covered.";
             break;
         case kCompatible: {
             const int row = selected_row();
@@ -1252,7 +1274,12 @@ SIZE SettingsWindow::wanted_size() const {
 
 void SettingsWindow::resize_to_fit() {
     const SIZE size = wanted_size();
-    if (size.cx == width_ && size.cy == height_) {
+    // Compared with the real client size, not only the size set last time: Windows may have
+    // changed it since (see kRefitMessage).
+    RECT client{};
+    ::GetClientRect(hwnd_, &client);
+    if (size.cx == width_ && size.cy == height_ && client.right == scale(size.cx) &&
+        client.bottom == scale(size.cy)) {
         return;
     }
     width_ = size.cx;
@@ -1630,6 +1657,22 @@ LRESULT SettingsWindow::on_message(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lp
 
         case kRefreshMonitorsMessage:
             refresh_monitors();
+            return 0;
+
+        case WM_SIZE:
+            // width_ is 0 until create() has sized the window; minimized has no size to fix.
+            if (width_ != 0 && wparam != SIZE_MINIMIZED) {
+                const SIZE size = wanted_size();
+                if (LOWORD(lparam) != scale(size.cx) || HIWORD(lparam) != scale(size.cy)) {
+                    ::PostMessageW(hwnd, kRefitMessage, 0, 0);  // after Windows has finished
+                }
+            }
+            break;
+
+        case kRefitMessage:
+            if (!::IsIconic(hwnd)) {
+                resize_to_fit();
+            }
             return 0;
 
         case WM_COMMAND:

@@ -53,6 +53,8 @@ private:
         double offset = 0;  // its first switch comes offset x interval later (plan_groups)
         UINT_PTR preload_timer = 0;  // WM_TIMER ids of this engine's timers
         UINT_PTR sync_timer = 0;
+        UINT_PTR release_timer = 0;  // "free memory when covered": fires after kReleaseDelayMs
+        bool release_armed = false;
         std::unique_ptr<VideoEngine> engine;
         bool playing = false;  // play() was called
         bool paused = false;   // what was last sent to the engine (set_paused)
@@ -124,6 +126,11 @@ private:
     // reasons.
     void check_coverage();
     void update_pause();
+    // Memory saving mode: a group whose monitors have all been covered for a while
+    // unloads its video (VideoEngine::release); uncovered, or the setting off, loads it again.
+    // Starts or stops each group's timer for that.
+    void update_release();
+    void on_release_timer(Group& group);
 
     // After sleep, unlock or display on, Explorer's static wallpaper can end up above our
     // video. Checks now and once more a little later (Explorer may reorder after us), and

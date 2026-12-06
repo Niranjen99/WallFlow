@@ -57,6 +57,12 @@ constexpr UINT_PTR kDesktopWatchTimer = 9;
 // How long after a display change the desktop window's moves are watched. Explorer moved it
 // about 0.35 s after WM_DISPLAYCHANGE in tests; this leaves room for a slow PC.
 constexpr UINT kDesktopWatchMs = 5000;
+// Memory saving mode: how long all of a group's monitors must stay covered before its video is
+// unloaded. Long enough that maximizing a window for a moment, or Alt+Tab out of a game and
+// back, does not unload and reload (a reload shows the normal wallpaper for ~0.6 s).
+constexpr UINT kReleaseDelayMs = 60'000;
+// The engine could not release yet (a first frame or a switch was still loading): try again.
+constexpr UINT kReleaseRetryMs = 5'000;
 
 Rect primary_monitor() {
     MONITORINFO info{};
@@ -184,6 +190,7 @@ std::unique_ptr<App::Group> App::make_group(const MonitorGroup& plan,
     group->covered.assign(group->monitors.size(), false);
     group->preload_timer = next_timer_id_++;
     group->sync_timer = next_timer_id_++;
+    group->release_timer = next_timer_id_++;
     group->engine = std::make_unique<VideoEngine>(instance_, hwnd_, kPlayerMessage,
                                                   group->preload_timer, group->sync_timer,
                                                   group->monitors.size());
@@ -541,6 +548,7 @@ void App::start_player(Group& group, const VideoSource& video) {
         group.engine->play(video, group.paused, interval(), std::move(next),
                            group.offset * interval());
         group.playing = true;
+        update_release();  // already covered at the start (a game was running): count from now
     } catch (const std::exception& e) {
         // Keep the engine (its windows stay invisible): an Explorer restart tries again.
         log(group_label(group) + L"player failed: " + to_wide(e.what()));
@@ -645,6 +653,9 @@ void App::apply_settings(const Settings& changed) {
     }
     if (groups_.empty()) {
         return;  // still starting: start_wallpaper() reads the new settings
+    }
+    if (old.memory_saving_mode != changed.memory_saving_mode) {
+        update_release();  // on: covered groups start counting; off: released ones load again
     }
     // Which monitors share a video, and when they switch. Applies with the command line too.
     if (old.monitor_videos != changed.monitor_videos ||
@@ -884,6 +895,39 @@ void App::update_pause() {
             log(group_label(*group) + (pause ? L"paused" : L"playing"));
         }
     }
+    update_release();
+}
+
+void App::update_release() {
+    for (const auto& group : groups_) {
+        const bool want =
+            settings_.memory_saving_mode && group->playing && group->all_covered();
+        if (want) {
+            if (!group->release_armed && !group->engine->released()) {
+                ::SetTimer(hwnd_, group->release_timer, kReleaseDelayMs, nullptr);
+                group->release_armed = true;
+            }
+            continue;
+        }
+        if (group->release_armed) {
+            ::KillTimer(hwnd_, group->release_timer);
+            group->release_armed = false;
+        }
+        group->engine->reload();  // does nothing unless it was released
+    }
+}
+
+void App::on_release_timer(Group& group) {
+    ::KillTimer(hwnd_, group.release_timer);  // one-shot
+    group.release_armed = false;
+    if (!settings_.memory_saving_mode || !group.playing || !group.all_covered()) {
+        return;
+    }
+    log(group_label(group) + L"covered for 60 s: freeing memory");
+    if (!group.engine->release()) {
+        ::SetTimer(hwnd_, group.release_timer, kReleaseRetryMs, nullptr);
+        group.release_armed = true;
+    }
 }
 
 void App::check_stacking(const wchar_t* reason) {
@@ -1055,15 +1099,24 @@ LRESULT App::on_message(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) {
                 }
                 check_placement(L"after a display change");
             } else {
+                bool known = false;
                 for (const auto& group : groups_) {
                     if (wparam == group->preload_timer) {
                         group->engine->on_preload_timer();
-                        break;
-                    }
-                    if (wparam == group->sync_timer) {
+                    } else if (wparam == group->sync_timer) {
                         group->engine->on_sync_timer();
-                        break;
+                    } else if (wparam == group->release_timer) {
+                        on_release_timer(*group);
+                    } else {
+                        continue;
                     }
+                    known = true;
+                    break;
+                }
+                if (!known) {
+                    // A timer of a group that is gone (monitors changed): Windows timers
+                    // repeat until killed.
+                    ::KillTimer(hwnd, wparam);
                 }
             }
             return 0;

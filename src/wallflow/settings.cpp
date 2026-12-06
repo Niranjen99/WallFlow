@@ -153,6 +153,7 @@ ParsedSettings parse_settings(std::string_view text) {
     read.volume("volume", s.volume);
     read.flag("lock_screen_picture", s.lock_screen_picture);
     read.flag("start_with_windows", s.start_with_windows);
+    read.flag("memory_saving_mode", s.memory_saving_mode);
     read.flag("switch_together", s.switch_together);
     if (const auto monitors = root.find("monitors"); monitors != root.end()) {
         if (!monitors->is_object()) {
@@ -227,6 +228,7 @@ ParsedSettings parse_settings(std::string_view text) {
     static constexpr const char* kKnown[] = {"folder", "interval", "shuffle", "wait_for_loop_end",
                                              "mute", "volume",
                                              "lock_screen_picture", "start_with_windows",
+                                             "memory_saving_mode",
                                              "only_video", "videos", "monitors",
                                              "switch_together", "timers"};
     for (const auto& [key, value] : root.items()) {
@@ -248,6 +250,7 @@ std::string settings_to_json(const Settings& s) {
     root["volume"] = s.volume;
     root["lock_screen_picture"] = s.lock_screen_picture;
     root["start_with_windows"] = s.start_with_windows;
+    root["memory_saving_mode"] = s.memory_saving_mode;
     if (!s.only_video.empty()) {
         root["only_video"] = to_utf8(s.only_video);
     }

@@ -106,6 +106,19 @@ public:
     // Output `output`'s monitor is covered (paused alone) or visible again (catches up).
     void set_covered(std::size_t output, bool covered);
 
+    // Memory saving, while nobody sees the video (paused, e.g. a game covers its monitors):
+    // hides the windows and unloads every player, which frees the decoder and its frames, GPU
+    // memory included (a paused 4K video on an RTX 3070: 553 MB of GPU memory -> 0; measured
+    // 2026-12-05). Returns false if it cannot right now (not paused, or a first frame or a
+    // switch is still loading); true once done, or if there is nothing to free.
+    bool release();
+    // Brings the video back (resuming does this by itself): loads it into the invisible
+    // players at the loop start and swaps them in like a loop restart once the first frame is
+    // ready. Not seamless: until then (about 0.6 s for a 4K video) the normal Windows wallpaper
+    // shows. Does nothing if not released.
+    void reload();
+    [[nodiscard]] bool released() const noexcept { return saving_ != Saving::Off; }
+
     // Audio for all players, now and for every video after (see MpvPlayer::set_audio). Only
     // `audio_output` has sound (several copies of one sound would echo); none = all silent.
     void set_audio(bool muted, int volume, std::optional<std::size_t> audio_output);
@@ -227,6 +240,10 @@ private:
     std::optional<std::size_t> audio_output_;
     LoadFailures failures_;  // failed loads in a row; never retry forever
     bool gave_up_ = false;   // nothing playable: stop trying
+    // Memory saving (release / reload): unloaded (shown().video is what comes back), or
+    // loading it again into the waiting slot.
+    enum class Saving { Off, Released, Reloading };
+    Saving saving_ = Saving::Off;
     Rotation rotation_{std::nullopt};
     NextVideo next_;
     std::wstring label_;

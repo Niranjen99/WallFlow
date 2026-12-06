@@ -29,6 +29,7 @@ TEST(Settings, ReadsEveryField) {
         "volume": 35,
         "lock_screen_picture": true,
         "start_with_windows": true,
+        "memory_saving_mode": true,
         "videos": {
             "goku-hero.mp4": { "start": "0:02", "end": 5.5 },
             "only-start.mkv": { "start": 3 }
@@ -44,6 +45,7 @@ TEST(Settings, ReadsEveryField) {
     EXPECT_EQ(s.volume, 35);
     EXPECT_TRUE(s.lock_screen_picture);
     EXPECT_TRUE(s.start_with_windows);
+    EXPECT_TRUE(s.memory_saving_mode);
     ASSERT_EQ(s.loops.size(), 2u);
     EXPECT_EQ(s.loop_for(L"D:/anywhere/GOKU-HERO.MP4"), (wallflow::LoopSetting{2.0, 5.5}));
     EXPECT_EQ(s.loop_for(L"only-start.mkv"), (wallflow::LoopSetting{3.0, std::nullopt}));
@@ -80,6 +82,7 @@ TEST(Settings, SaveAndLoadGiveTheSameSettings) {
     s.mute = false;
     s.volume = 80;
     s.start_with_windows = true;
+    s.memory_saving_mode = true;
     s.loops[L"clip é.mp4"] = {1.25, 4.0};
     s.loops[L"end-only.mp4"] = {std::nullopt, 10.0};
 
@@ -184,4 +187,8 @@ TEST(Settings, MonitorGroupsAndTimers) {
 TEST(Settings, SwitchTogetherIsOffByDefault) {
     EXPECT_FALSE(Settings{}.switch_together);  // spread out: lighter
     EXPECT_TRUE(Settings{}.monitor_videos.empty());
+}
+
+TEST(Settings, MemorySavingModeIsOffByDefault) {
+    EXPECT_FALSE(Settings{}.memory_saving_mode);  // experimental: the user opts in
 }

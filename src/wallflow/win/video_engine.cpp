@@ -206,6 +206,7 @@ void VideoEngine::play(const VideoSource& first, bool paused, std::optional<doub
     set_audio(muted_, volume_, audio_output_);
     paused_ = paused;
     playing_ = true;
+    saving_ = Saving::Off;  // a new start replaces an unloaded video
     const bool wait = rotation_.wait_for_loop_end();
     rotation_ = Rotation(next ? interval : std::nullopt);
     rotation_.set_wait_for_loop_end(wait);
@@ -258,8 +259,9 @@ void VideoEngine::set_paused(bool paused) {
         timer_armed_ = false;
         return;
     }
-    if (starting_) {
-        return;  // start_outputs() runs once the first frames are ready
+    reload();  // if it was unloaded while paused: load it again
+    if (starting_ || saving_ == Saving::Reloading) {
+        return;  // start_outputs() / swap() start the players once their frames are ready
     }
     resume_outputs();
     if (!waiting().video && lead_player().ready()) {
@@ -325,6 +327,54 @@ void VideoEngine::set_covered(std::size_t output, bool covered) {
     if (!state.in_step) {
         catch_up(output);
     }
+}
+
+bool VideoEngine::release() {
+    if (!playing_ || gave_up_ || !shown().video || saving_ != Saving::Off) {
+        return true;  // nothing loaded to free, or already done
+    }
+    if (!paused_ || starting_ || switch_now_) {
+        return false;  // visible, or a first frame / a switch is still loading: later
+    }
+    // Hidden first: an unloaded player leaves its window empty. Behind it is the normal Windows
+    // wallpaper, which is what shows when the monitor is uncovered, until the video is back.
+    // (Not seamless. A still picture of the frame was tried: on an HDR display mpv draws the
+    // video brighter than a normal picture, so the colours jumped at the swap; 2026-12-05.)
+    for (Slot& slot : slots_) {
+        slot.hide();
+        for (Output& out : slot.outputs) {
+            out.player->unload();  // frees the decoder and its frames, GPU memory included
+        }
+    }
+    // A next video loaded for a coming switch is dropped too; the rotation clock (paused) still
+    // knows when to switch, and plans it again once the video is back.
+    waiting().video.reset();
+    waiting_is_switch_ = false;
+    mid_loop_switch_ = false;
+    timer_is_switch_ = false;
+    ::KillTimer(controller_, preload_timer_);
+    ::KillTimer(controller_, sync_timer_);
+    timer_armed_ = false;
+    for (OutputState& state : state_) {
+        state.catch_up_at.reset();
+        state.catch_up_lead = 0;
+    }
+    saving_ = Saving::Released;
+    say(L"memory saving: unloaded " + name_of(*shown().video));
+    return true;
+}
+
+void VideoEngine::reload() {
+    if (saving_ != Saving::Released) {
+        return;
+    }
+    // Into the waiting (invisible) players, from the loop start; swap() reveals them once the
+    // first frame is ready, like a loop restart.
+    saving_ = Saving::Reloading;
+    waiting().load(*shown().video);
+    waiting_is_switch_ = false;
+    switch_now_ = true;
+    say(L"memory saving: loading " + name_of(*shown().video) + L" again");
 }
 
 void VideoEngine::catch_up(std::size_t i) {
@@ -469,6 +519,14 @@ void VideoEngine::switch_now(const VideoSource& video) {
     if (!playing_ || gave_up_) {
         return;
     }
+    if (saving_ == Saving::Released) {
+        // Nothing is loaded: this video is the one reload() brings back.
+        shown().video = video;
+        rotation_.start_video(now(), paused_);
+        say(L"switched (while unloaded) to " + name_of(video));
+        return;
+    }
+
     ::KillTimer(controller_, preload_timer_);
     timer_armed_ = false;
     timer_is_switch_ = false;
@@ -522,6 +580,9 @@ void VideoEngine::on_player_message() {
             out.player->process_events();
         }
     }
+    if (saving_ == Saving::Released) {
+        return;  // events of the unloaded files: nothing to do until reload()
+    }
     handle_errors();
     if (gave_up_) {
         return;
@@ -560,7 +621,7 @@ void VideoEngine::on_player_message() {
 void VideoEngine::on_preload_timer() {
     ::KillTimer(controller_, preload_timer_);  // Windows timers repeat; this one is one-shot
     timer_armed_ = false;
-    if (!playing_ || gave_up_ || starting_) {
+    if (!playing_ || gave_up_ || starting_ || saving_ != Saving::Off) {
         return;
     }
     if (timer_is_switch_) {
@@ -675,6 +736,8 @@ void VideoEngine::swap() {
         rotation_.start_video(now(), paused_);
         failures_.switched();
         say(L"switched to " + name_of(*to.video));
+    } else if (saving_ == Saving::Reloading) {
+        say(L"memory saving: video back on screen");
     } else {
         say(L"loop restart");
     }
@@ -682,6 +745,7 @@ void VideoEngine::swap() {
     switch_now_ = false;
     mid_loop_switch_ = false;
     timer_is_switch_ = false;
+    saving_ = Saving::Off;
     ::KillTimer(controller_, preload_timer_);  // e.g. a switch timer when the loop end came first
     timer_armed_ = false;
 
@@ -741,6 +805,9 @@ void VideoEngine::handle_errors() {
             return;
         }
         prepare_waiting();
+        if (saving_ == Saving::Reloading && waiting().video) {
+            switch_now_ = true;  // coming back from memory saving: swap as soon as it is ready
+        }
     }
 }
 
