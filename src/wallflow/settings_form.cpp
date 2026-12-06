@@ -1,5 +1,7 @@
 #include "wallflow/settings_form.hpp"
 
+#include <algorithm>
+
 #include <cmath>
 #include <cwctype>
 #include <iterator>
@@ -153,6 +155,16 @@ void refresh_only_marks(std::vector<VideoRow>& rows, const Settings& settings, s
             }
         }
     }
+}
+
+bool nothing_rotates(const std::vector<VideoRow>& rows, std::span<const MonitorGroup> groups,
+                     const Settings& settings, std::size_t monitors) {
+    auto plays_one = [&](const MonitorGroup& group) {
+        const std::wstring only = settings.only_video_for(group.letter, monitors);
+        return !only.empty() &&
+               std::any_of(rows.begin(), rows.end(), [&](const VideoRow& row) { return same_name(row.name, only); });
+    };
+    return !groups.empty() && std::all_of(groups.begin(), groups.end(), plays_one);
 }
 
 std::wstring options_text(const VideoRow& row) {

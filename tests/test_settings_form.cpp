@@ -163,3 +163,31 @@ TEST(SettingsForm, OnlyChoicePerGroup) {
     wallflow::set_only_choice(s, L"B.mp4", std::nullopt);
     EXPECT_TRUE(s.only_videos.empty());
 }
+
+TEST(SettingsForm, NothingRotatesWhenEveryGroupIsPinned) {
+    using wallflow::MonitorGroup;
+    wallflow::Settings s;
+    const auto rows = wallflow::video_rows({L"C:/v/a.mp4", L"C:/v/b.mp4", L"C:/v/c.mp4"}, s, 3);
+    const std::vector<MonitorGroup> groups{{L"A", {0}}, {L"B", {1}}, {L"C", {2}}};
+
+    EXPECT_FALSE(wallflow::nothing_rotates(rows, groups, s, 3));  // nothing pinned
+    s.only_videos = {{L"A", L"a.mp4"}, {L"B", L"b.mp4"}};
+    EXPECT_FALSE(wallflow::nothing_rotates(rows, groups, s, 3));  // C still rotates: Shuffle counts
+    s.only_videos[L"C"] = L"C.MP4";
+    EXPECT_TRUE(wallflow::nothing_rotates(rows, groups, s, 3));   // all pinned (name case ignored)
+
+    // A pin to a file that is not in the folder: that group rotates.
+    s.only_videos[L"C"] = L"gone.mp4";
+    EXPECT_FALSE(wallflow::nothing_rotates(rows, groups, s, 3));
+
+    // Two groups on three monitors (1 + 3 share A): both pinned is enough.
+    const std::vector<MonitorGroup> two{{L"A", {0, 2}}, {L"B", {1}}};
+    EXPECT_TRUE(wallflow::nothing_rotates(rows, two, s, 3));
+
+    // One monitor: per-monitor pins rest, so it rotates; the all-monitors video does not rotate.
+    const std::vector<MonitorGroup> one{{L"A", {0}}};
+    EXPECT_FALSE(wallflow::nothing_rotates(rows, one, s, 1));
+    s.only_video = L"b.mp4";
+    EXPECT_TRUE(wallflow::nothing_rotates(rows, one, s, 1));
+    EXPECT_FALSE(wallflow::nothing_rotates(rows, {}, s, 1));  // no groups: nothing to grey
+}

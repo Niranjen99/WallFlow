@@ -1103,7 +1103,10 @@ void SettingsWindow::cancel_folder_picker() {
 }
 
 void SettingsWindow::update_rotation_controls() {
-    const bool alone = std::any_of(rows_.begin(), rows_.end(), [](const VideoRow& row) { return row.only; });
+    // One video on all monitors, or every monitor group pinned to its own: nothing rotates.
+    // Greyed only: the values stay as they are and count again when a monitor rotates.
+    const bool alone = std::any_of(rows_.begin(), rows_.end(), [](const VideoRow& row) { return row.only; }) ||
+                       nothing_rotates(rows_, plan_groups(monitors_, settings_), settings_, monitors_.size());
     for (HWND control : {interval_, wait_loop_, shuffle_}) {
         ::EnableWindow(control, !alone);
         ::InvalidateRect(control, nullptr, FALSE);
@@ -1240,6 +1243,10 @@ void SettingsWindow::pick_only_choice() {
         status = L"Only this video will play on Video " + *choice + L"; the others rotate.";
     }
     set_only_choice(settings_, rows_[row].name, choice);
+    if (choice && !choice->empty() &&
+        nothing_rotates(rows_, plan_groups(monitors_, settings_), settings_, monitors_.size())) {
+        status = L"Only this video will play on Video " + *choice + L". Every monitor now plays one video.";
+    }
     show_only_marks();
     changed(status);
 }
@@ -1919,6 +1926,7 @@ LRESULT SettingsWindow::on_message(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lp
 
         case kRefreshMonitorsMessage:
             refresh_monitors();
+            update_rotation_controls();  // a new Video letter can pin (or free) the last rotating group
             return 0;
 
         case WM_SIZE:

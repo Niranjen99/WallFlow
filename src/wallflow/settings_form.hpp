@@ -3,10 +3,12 @@
 #include <cstddef>
 #include <filesystem>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <vector>
 
+#include "wallflow/groups.hpp"
 #include "wallflow/settings.hpp"
 
 namespace wallflow {
@@ -78,6 +80,12 @@ std::wstring options_text(const VideoRow& row);
 // Settings::per_monitor_counts).
 std::vector<VideoRow> video_rows(const std::vector<std::filesystem::path>& videos,
                                  const Settings& settings, std::size_t monitors);
+// True when no monitor rotates: every group plays only one video (Settings::only_video_for)
+// that is in the list. Then Duration, Shuffle and Wait for the loop do nothing, and the window
+// greys them out. A pin to a file that is not in the folder does not count: that group rotates.
+bool nothing_rotates(const std::vector<VideoRow>& rows, std::span<const MonitorGroup> groups,
+                     const Settings& settings, std::size_t monitors);
+
 // Sets every row's `only` and `only_on` from `settings` again (after an "only" choice or the
 // number of monitors changed).
 void refresh_only_marks(std::vector<VideoRow>& rows, const Settings& settings, std::size_t monitors);
