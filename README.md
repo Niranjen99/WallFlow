@@ -32,6 +32,8 @@ Volume and mute are heard as soon as you change them (closing without Apply puts
 
 **Preview** shows the selected video on the desktop right away, with the loop and decoding you set but have not applied yet. The folder rotation stops while you look; **Apply** or closing the window brings it back.
 
+**Play now** switches to the selected video right away (it is not a setting and is not saved). The rotation goes on from there: in name order the next video is the one after it, shuffled it counts as played in this round. Its timer starts again with a full duration. With two or more groups of monitors a menu asks where: **All monitors** or one group (groups that play only one video are greyed out). A monitor that already shows that video keeps it, so clicking twice loads nothing.
+
 **Memory saving mode** (experimental, off by default): when a game or another maximized or full-screen window has covered the wallpaper for 60 seconds, the video is unloaded, which frees its GPU memory and most of its RAM. It is not seamless: when the desktop shows again, your normal Windows wallpaper shows for about half a second while the video loads, then it starts from its loop start. See [How memory saving mode works](#how-memory-saving-mode-works).
 
 **Compatible decoding** (per video): turn it on for a video that shows blocks of wrong colours. See [A driver bug: corrupted blocks at the bottom](#a-driver-bug-corrupted-blocks-at-the-bottom).
@@ -45,6 +47,10 @@ Volume and mute are heard as soon as you change them (closing without Apply puts
 With two or more monitors the window gets a **Monitors** column (with one monitor it stays exactly as it was). Each monitor has a **Video** letter: monitors with the same letter show the same video, in step; by default every monitor has its own letter, so its own video. The picture shows the monitors as Windows arranges them, coloured by letter, and **Identify** shows each monitor's number on that monitor for 3 seconds.
 
 **Switch all groups at the same time** is off by default: the switches of the groups are spread over the duration (with 3 groups and 5 minutes, one switches every 100 seconds), because switching all at once loads several videos at the same moment and uses more CPU, GPU and memory at once (the tooltip says so). **Advanced timing** gives each group a timer: groups on the same timer switch together, different timers are spread out; a mix shows the switch as *custom*.
+
+Each timer row also has a **seconds** field: empty means the **Duration** above, a number gives that timer its own duration (at least 10 seconds), e.g. monitor 2 every 2 minutes and monitor 3 every 4 minutes. Timers with different seconds sometimes switch at the same moment (at 4 minutes both switch), which uses more CPU, GPU and memory at once, like switching all groups at the same time; the field's tooltip says so. Play now on one group restarts its timer, and every group on the same timer with it, so they stay together.
+
+With two or more monitors **Play only this video** is a drop-down: **Off**, **On all monitors** (the same as one monitor's switch), or **On** one group, e.g. *On Monitor 2*. That group loops the video forever while the other groups keep rotating and skip it. The list's Options column shows *Only on B*.
 
 A monitor covered by a maximized window pauses alone. When it is uncovered, it catches up with the other monitors of its group: it jumps ahead of them by half a second, waits, and starts when they get there (measured: back in step within 17 ms, about one frame).
 
@@ -77,11 +83,13 @@ The first start creates `%APPDATA%\WallFlow\settings.json`. Save it and WallFlow
 | `shuffle` | Random order, each video once per round, never the same one twice in a row. | `false` |
 | `mute`, `volume` | Muted means the audio is not even decoded. Volume 0 to 100. | `true`, `50` |
 | `start_with_windows` | Start when you log in (current user only, no admin rights). | `false` |
-| `only_video` | File name of the one video to play, looping, with no rotation. Ignored if that file is not in the folder. | not set: rotate |
+| `only_video` | File name of the one video to play, looping, with no rotation, on all monitors. Ignored if that file is not in the folder. | not set: rotate |
+| `only_videos` | Play only one video on one group of monitors: file name per Video letter, e.g. `{ "B": "koi.mp4" }`. Other groups rotate. `only_video` wins if both are set. | not set |
 | `videos` | Per-video settings by file name: loop `start`, `end` or both, as seconds (`90`) or text (`"1:30"`); `compatible_decoding` decodes the video with Vulkan instead of DirectX. | whole video, DirectX |
 | `monitors` | Video letter per monitor, by Windows' device id (the settings window writes it). Only monitors that differ from the default are needed. | each monitor its own letter |
 | `switch_together` | `true`: all groups switch at the same moment. `false`: spread over the duration. | `false` |
 | `timers` | Advanced timing: a timer number (1 to 26) per letter, e.g. `{ "A": 1, "B": 1 }`. | each group its own |
+| `timer_durations` | Advanced timing: a duration per timer number (at least 10 s), e.g. `{ "2": "4:00" }`. Timers not listed use `interval`. | all use `interval` |
 | `lock_screen_picture` | Reserved for the lock screen feature (not active yet). | `false` |
 
 Times can be `90`, `"1:30"` or `"1:02:03.5"`. `//` comments are allowed.
