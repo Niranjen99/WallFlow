@@ -32,6 +32,8 @@ Volume and mute are heard as soon as you change them (closing without Apply puts
 
 **Preview** shows the selected video on the desktop right away, with the loop and decoding you set but have not applied yet. The folder rotation stops while you look; **Apply** or closing the window brings it back.
 
+**Memory saving mode** (experimental, off by default): when a game or another maximized or full-screen window has covered the wallpaper for 60 seconds, the video is unloaded, which frees its GPU memory and most of its RAM. It is not seamless: when the desktop shows again, your normal Windows wallpaper shows for about half a second while the video loads, then it starts from its loop start. See [How memory saving mode works](#how-memory-saving-mode-works).
+
 **Compatible decoding** (per video): turn it on for a video that shows blocks of wrong colours. See [A driver bug: corrupted blocks at the bottom](#a-driver-bug-corrupted-blocks-at-the-bottom).
 
 ### Several monitors
@@ -208,6 +210,15 @@ Folder rotation uses the same swap, with the next video in the waiting player.
 - **Duplicate mode** (Win+P): Windows reports one screen, so one video plays; back to Extend, every monitor gets its own video again. A bug found in that check: after Extend both monitors briefly showed the same video, because the playlist's first video was handed out without checking it against the video a rebuilt group carried over.
 - **One monitor stays the same.** Checked by capturing the settings window of the old and the new version and comparing every pixel (0 differ), and by measuring CPU and memory against the previous release (1.23% vs 1.09% CPU, 509 vs 501 MB, one run each).
 
+## How memory saving mode works
+
+A paused wallpaper uses no CPU and no GPU time, but its memory stays: the decoder keeps its pool of frames. That memory is what a game wants. With **Memory saving mode** on:
+
+- **When.** Once every monitor showing a video has been covered for 60 seconds (a short Alt+Tab or a window maximized for a moment does not count), both of its players are stopped (mpv `stop`). The wallpaper windows are hidden first, so the normal Windows wallpaper is what's underneath.
+- **What it frees, measured.** A small test program showed that stopping a paused 4K player frees all of its GPU memory (566 MB to 0); destroying the whole player frees nothing more, so the players are kept. In the app with two 4K videos on two monitors: 695 MB private memory, 339 MB working set and 1,103 MB GPU memory before, 82 MB, 91 MB and 0 MB while unloaded.
+- **Coming back.** When the desktop shows again, the video is loaded into the waiting player, still invisible, and swapped in like any loop restart. That takes about 0.55 s (measured 0.54 to 0.58 s), and the normal wallpaper shows in between.
+- **Why not show a still picture meanwhile.** I tried it: a screenshot of the loop start from mpv, drawn in the window while the video loads. On an HDR display mpv sends HDR output, so the live video is brighter than the picture (mean red 174 vs 129 in one test) and the swap jumps visibly. Matching them would mean darkening the wallpaper all the time, so the feature stays honest instead: off by default, labelled experimental and not seamless.
+
 ## A bug found by a user: the NVIDIA overlay
 
 The first release paused forever on a PC with the NVIDIA app installed. Its GeForce Overlay keeps a screen-sized window open even while the overlay is closed: layered, at opacity 0, and not click-through. The pause rule saw "a window as big as the monitor" and paused. Now a layered window whose opacity (`GetLayeredWindowAttributes`, `LWA_ALPHA`) is 0 never counts as covering the screen. When the overlay is opened with Alt+Z its opacity rises and the wallpaper pauses as it should. A unit test covers both cases.
@@ -289,6 +300,7 @@ Set `WALLFLOW_LOG` to a file path before starting WallFlow and it logs what it d
 - [x] Preview a video before applying; per-video compatible decoding for GPU driver bugs
 - [x] Play only one video; live volume and mute
 - [x] Several monitors: own or shared video per monitor, per-monitor pause, spread or shared switch timing
+- [x] Memory saving mode: unload the video while covered for a minute (experimental)
 - [ ] Lock screen picture that matches the wallpaper
 - [ ] Measured results: memory, CPU and GPU use, switch gap
 
