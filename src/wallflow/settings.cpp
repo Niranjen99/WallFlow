@@ -132,6 +132,19 @@ bool Settings::compatible_for(const std::filesystem::path& video) const {
                        [&](const std::wstring& file) { return equal_ignoring_case(file, name); });
 }
 
+double Settings::interval_for_timer(int timer) const {
+    const auto own = timer_durations.find(timer);
+    return own != timer_durations.end() ? own->second : interval;
+}
+
+std::wstring Settings::only_video_for(std::wstring_view letter) const {
+    if (!only_video.empty()) {
+        return only_video;
+    }
+    const auto pinned = only_videos.find(std::wstring(letter));
+    return pinned != only_videos.end() ? pinned->second : std::wstring();
+}
+
 ParsedSettings parse_settings(std::string_view text) {
     ParsedSettings result;
     // parse(text, callback, allow_exceptions = false, ignore_comments = true): on bad JSON it
@@ -178,6 +191,37 @@ ParsedSettings parse_settings(std::string_view text) {
                     s.video_timers[from_utf8(letter)] = timer.get<int>();
                 } else {
                     read.warn("timers/" + letter, "must be a letter A to Z with a timer 1 to 26");
+                }
+            }
+        }
+    }
+    if (const auto durations = root.find("timer_durations"); durations != root.end()) {
+        if (!durations->is_object()) {
+            read.warn("timer_durations", "must be an object { \"2\": \"10:00\" }");
+        } else {
+            for (const auto& [timer, value] : durations->items()) {
+                const bool number = timer.size() <= 2 && !timer.empty() &&
+                                    std::all_of(timer.begin(), timer.end(), [](char c) { return c >= '0' && c <= '9'; });
+                const int n = number ? std::stoi(timer) : 0;
+                const auto seconds = read_time(value);
+                if (n >= 1 && n <= 26 && seconds && *seconds >= kMinInterval) {
+                    s.timer_durations[n] = *seconds;
+                } else {
+                    read.warn("timer_durations/" + timer,
+                              "must be a timer 1 to 26 with a time of at least 10 seconds");
+                }
+            }
+        }
+    }
+    if (const auto pins = root.find("only_videos"); pins != root.end()) {
+        if (!pins->is_object()) {
+            read.warn("only_videos", "must be an object { \"A\": \"clip.mp4\" }");
+        } else {
+            for (const auto& [letter, file] : pins->items()) {
+                if (is_letter(letter) && file.is_string() && !file.get<std::string>().empty()) {
+                    s.only_videos[from_utf8(letter)] = from_utf8(file.get<std::string>());
+                } else {
+                    read.warn("only_videos/" + letter, "must be a letter A to Z with a file name");
                 }
             }
         }
@@ -230,7 +274,8 @@ ParsedSettings parse_settings(std::string_view text) {
                                              "lock_screen_picture", "start_with_windows",
                                              "memory_saving_mode",
                                              "only_video", "videos", "monitors",
-                                             "switch_together", "timers"};
+                                             "switch_together", "timers", "timer_durations",
+                                             "only_videos"};
     for (const auto& [key, value] : root.items()) {
         if (std::find(std::begin(kKnown), std::end(kKnown), key) == std::end(kKnown)) {
             result.warnings.push_back("unknown setting \"" + key + "\": ignored");
@@ -265,6 +310,19 @@ std::string settings_to_json(const Settings& s) {
         root["timers"] = nlohmann::ordered_json::object();
         for (const auto& [letter, timer] : s.video_timers) {
             root["timers"][to_utf8(letter)] = timer;
+        }
+    }
+    // Written only when used, so a file without them stays exactly as it was.
+    if (!s.timer_durations.empty()) {
+        root["timer_durations"] = nlohmann::ordered_json::object();
+        for (const auto& [timer, seconds] : s.timer_durations) {
+            root["timer_durations"][std::to_string(timer)] = format_time(seconds);
+        }
+    }
+    if (!s.only_videos.empty()) {
+        root["only_videos"] = nlohmann::ordered_json::object();
+        for (const auto& [letter, file] : s.only_videos) {
+            root["only_videos"][to_utf8(letter)] = to_utf8(file);
         }
     }
     root["videos"] = nlohmann::ordered_json::object();

@@ -58,9 +58,20 @@ struct VideoRow {
     std::wstring end;    // loop end as text, empty = to the end
     bool compatible = false;
     bool only = false;  // the one video that plays (Settings::only_video)
+    std::wstring only_on;  // Video letters of the groups that play only this video: "B", "A, C"
 };
 
-// The list's "Options" column for a row: "Only this", "Compatible", both, or empty.
+// "Play only this video" with several monitors. The choice for `file`: nothing = off, an
+// empty letter = all monitors (Settings::only_video), else the Video letter of the group that
+// plays only it (Settings::only_videos; the first one if several do).
+std::optional<std::wstring> only_choice(const Settings& settings, std::wstring_view file);
+// Sets that choice. All monitors replaces every group's own "only" video (it would override
+// them anyway); one group turns "all monitors" off. Names match ignoring case.
+void set_only_choice(Settings& settings, const std::wstring& file,
+                     const std::optional<std::wstring>& letter);
+
+// The list's "Options" column for a row: "Only this" / "Only on B", "Compatible", both, or
+// empty.
 std::wstring options_text(const VideoRow& row);
 std::vector<VideoRow> video_rows(const std::vector<std::filesystem::path>& videos,
                                  const Settings& settings);

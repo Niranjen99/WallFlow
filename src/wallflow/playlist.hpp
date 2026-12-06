@@ -48,6 +48,11 @@ public:
     std::optional<std::filesystem::path> next_avoiding(
         std::span<const std::filesystem::path> avoid);
 
+    // `video` was chosen by hand ("Play now"): it counts as the one played last. In order, the
+    // next video is the one named after it; shuffled, it leaves this round (it just played)
+    // and a new round does not start with it. A video not in the list changes nothing.
+    void continue_after(const std::filesystem::path& video);
+
     // The video next() returned last, if it is still in the list.
     [[nodiscard]] const std::optional<std::filesystem::path>& current() const noexcept {
         return current_;

@@ -134,20 +134,61 @@ std::vector<VideoRow> video_rows(const std::vector<std::filesystem::path>& video
     for (const std::filesystem::path& video : videos) {
         const LoopSetting loop = settings.loop_for(video);
         const std::wstring name = video.filename().wstring();
+        std::wstring only_on;
+        for (const auto& [letter, file] : settings.only_videos) {
+            if (same_name(file, name)) {
+                only_on += (only_on.empty() ? L"" : L", ") + letter;
+            }
+        }
         rows.push_back({name, time_text(loop.start), time_text(loop.end),
-                        settings.compatible_for(video), same_name(name, settings.only_video)});
+                        settings.compatible_for(video), same_name(name, settings.only_video),
+                        settings.only_video.empty() ? only_on : std::wstring()});
     }
     return rows;
 }
 
 std::wstring options_text(const VideoRow& row) {
-    if (row.only && row.compatible) {
-        return L"Only, compatible";
+    const std::wstring only = row.only ? L"Only this" : row.only_on.empty() ? L"" : L"Only on " + row.only_on;
+    if (!only.empty() && row.compatible) {
+        return (row.only ? std::wstring(L"Only") : only) + L", compatible";
     }
-    if (row.only) {
-        return L"Only this";
+    if (!only.empty()) {
+        return only;
     }
     return row.compatible ? L"Compatible" : L"";
+}
+
+std::optional<std::wstring> only_choice(const Settings& settings, std::wstring_view file) {
+    if (same_name(settings.only_video, file)) {
+        return std::wstring();
+    }
+    if (!settings.only_video.empty()) {
+        return std::nullopt;  // another video plays on all monitors: this one nowhere
+    }
+    for (const auto& [letter, pinned] : settings.only_videos) {
+        if (same_name(pinned, file)) {
+            return letter;
+        }
+    }
+    return std::nullopt;
+}
+
+void set_only_choice(Settings& settings, const std::wstring& file,
+                     const std::optional<std::wstring>& letter) {
+    if (same_name(settings.only_video, file)) {
+        settings.only_video.clear();
+    }
+    std::erase_if(settings.only_videos, [&](const auto& entry) { return same_name(entry.second, file); });
+    if (!letter) {
+        return;  // off
+    }
+    if (letter->empty()) {
+        settings.only_video = file;
+        settings.only_videos.clear();
+    } else {
+        settings.only_video.clear();
+        settings.only_videos[*letter] = file;
+    }
 }
 
 }  // namespace wallflow

@@ -112,6 +112,15 @@ std::optional<std::filesystem::path> Playlist::next() {
     return current_;
 }
 
+void Playlist::continue_after(const std::filesystem::path& video) {
+    if (!contains(videos_, video)) {
+        return;
+    }
+    current_ = video;
+    last_ = video;
+    std::erase(round_, video);
+}
+
 void Playlist::start_round() {
     round_.assign(videos_.begin(), videos_.end());
     std::shuffle(round_.begin(), round_.end(), random_);

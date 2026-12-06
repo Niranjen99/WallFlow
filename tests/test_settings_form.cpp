@@ -126,3 +126,34 @@ TEST(SettingsForm, PasteTakesATimeOrNothing) {
     EXPECT_FALSE(pasted_time_text(L"-3", true));
     EXPECT_EQ(pasted_time_text(L"", true), L"");
 }
+
+TEST(SettingsForm, OnlyChoicePerGroup) {
+    wallflow::Settings s;
+    EXPECT_EQ(wallflow::only_choice(s, L"a.mp4"), std::nullopt);
+
+    wallflow::set_only_choice(s, L"a.mp4", std::wstring(L"B"));  // only on Video B
+    EXPECT_EQ(s.only_videos, (std::map<std::wstring, std::wstring>{{L"B", L"a.mp4"}}));
+    EXPECT_EQ(wallflow::only_choice(s, L"A.MP4"), std::optional<std::wstring>(L"B"));  // case ignored
+    wallflow::set_only_choice(s, L"b.mp4", std::wstring(L"B"));  // B now plays b instead
+    EXPECT_EQ(s.only_videos, (std::map<std::wstring, std::wstring>{{L"B", L"b.mp4"}}));
+    wallflow::set_only_choice(s, L"a.mp4", std::wstring(L"A"));
+    EXPECT_EQ(s.only_videos.size(), 2u);
+
+    const auto rows = wallflow::video_rows({L"C:/v/a.mp4", L"C:/v/b.mp4"}, s);
+    EXPECT_EQ(wallflow::options_text(rows[0]), L"Only on A");
+    EXPECT_EQ(wallflow::options_text(rows[1]), L"Only on B");
+
+    // All monitors replaces the groups' own videos.
+    wallflow::set_only_choice(s, L"a.mp4", std::wstring());
+    EXPECT_EQ(s.only_video, L"a.mp4");
+    EXPECT_TRUE(s.only_videos.empty());
+    EXPECT_EQ(wallflow::only_choice(s, L"a.mp4"), std::optional<std::wstring>(L""));
+    EXPECT_EQ(wallflow::only_choice(s, L"b.mp4"), std::nullopt);
+
+    // One group turns "all monitors" off; off removes it everywhere.
+    wallflow::set_only_choice(s, L"b.mp4", std::wstring(L"A"));
+    EXPECT_TRUE(s.only_video.empty());
+    EXPECT_EQ(s.only_videos, (std::map<std::wstring, std::wstring>{{L"A", L"b.mp4"}}));
+    wallflow::set_only_choice(s, L"B.mp4", std::nullopt);
+    EXPECT_TRUE(s.only_videos.empty());
+}

@@ -188,3 +188,45 @@ TEST(Playlist, ShuffledNextAvoidingNeverPicksAShownVideo) {
         }
     }
 }
+
+TEST(Playlist, InOrderContinuesAfterAVideoPlayedByHand) {
+    Playlist playlist(false, 1);
+    playlist.set_videos(paths({L"a.mp4", L"b.mp4", L"c.mp4", L"d.mp4"}));
+    EXPECT_EQ(playlist.next(), paths({L"a.mp4"})[0]);
+    playlist.continue_after(paths({L"c.mp4"})[0]);  // "Play now" on c
+    EXPECT_EQ(playlist.current(), paths({L"c.mp4"})[0]);
+    EXPECT_EQ(take(playlist, 3), paths({L"d.mp4", L"a.mp4", L"b.mp4"}));
+}
+
+TEST(Playlist, ShuffledVideoPlayedByHandLeavesTheRound) {
+    for (std::uint32_t seed = 1; seed <= 50; ++seed) {
+        Playlist playlist(true, seed);
+        playlist.set_videos(paths({L"a.mp4", L"b.mp4", L"c.mp4", L"d.mp4"}));
+        const fs::path first = playlist.next().value();
+        // A video still to come in this round is played by hand: the round's other two follow,
+        // then a new round that does not start with it.
+        fs::path chosen;
+        for (const fs::path& p : paths({L"a.mp4", L"b.mp4", L"c.mp4", L"d.mp4"})) {
+            if (p != first) {
+                chosen = p;
+                break;
+            }
+        }
+        playlist.continue_after(chosen);
+        const std::vector<fs::path> rest = take(playlist, 2);
+        std::set<fs::path> round(rest.begin(), rest.end());
+        round.insert(first);
+        round.insert(chosen);
+        EXPECT_EQ(round.size(), 4u) << "seed " << seed;  // every video once in that round
+        EXPECT_NE(playlist.next().value(), rest.back()) << "seed " << seed;
+    }
+}
+
+TEST(Playlist, ContinueAfterAVideoNotInTheListChangesNothing) {
+    Playlist playlist(false, 1);
+    playlist.set_videos(paths({L"a.mp4", L"b.mp4"}));
+    EXPECT_EQ(playlist.next(), paths({L"a.mp4"})[0]);
+    playlist.continue_after(paths({L"gone.mp4"})[0]);
+    EXPECT_EQ(playlist.current(), paths({L"a.mp4"})[0]);
+    EXPECT_EQ(playlist.next(), paths({L"b.mp4"})[0]);
+}

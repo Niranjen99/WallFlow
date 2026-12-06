@@ -192,3 +192,35 @@ TEST(Settings, SwitchTogetherIsOffByDefault) {
 TEST(Settings, MemorySavingModeIsOffByDefault) {
     EXPECT_FALSE(Settings{}.memory_saving_mode);  // experimental: the user opts in
 }
+
+TEST(Settings, TimerDurations) {
+    const auto parsed = parse_settings(R"({
+        "interval": "3:00",
+        "timer_durations": { "2": "10:00", "3": 45, "4": 5, "x": 60, "27": 60 }
+    })");
+    const Settings& s = parsed.settings;
+    EXPECT_EQ(s.timer_durations, (std::map<int, double>{{2, 600.0}, {3, 45.0}}));
+    EXPECT_EQ(parsed.warnings.size(), 3u);  // 5 s is too short, "x" and 27 are not timers
+    EXPECT_EQ(s.interval_for_timer(1), 180.0);  // not listed: the Duration
+    EXPECT_EQ(s.interval_for_timer(2), 600.0);
+    // Saved and read back: the same; not used: not written (old files stay as they are).
+    EXPECT_EQ(parse_settings(settings_to_json(s)).settings, s);
+    EXPECT_EQ(settings_to_json({}).find("timer_durations"), std::string::npos);
+}
+
+TEST(Settings, OnlyVideoPerGroup) {
+    const auto parsed = parse_settings(R"({
+        "only_videos": { "B": "koi-pond.webm", "c": "x.mp4", "D": 3 }
+    })");
+    Settings s = parsed.settings;
+    EXPECT_EQ(s.only_videos, (std::map<std::wstring, std::wstring>{{L"B", L"koi-pond.webm"}}));
+    EXPECT_EQ(parsed.warnings.size(), 2u);  // "c" is lower case, 3 is not a file name
+    EXPECT_EQ(s.only_video_for(L"A"), L"");
+    EXPECT_EQ(s.only_video_for(L"B"), L"koi-pond.webm");
+    // only_video (all monitors) comes first.
+    s.only_video = L"all.mp4";
+    EXPECT_EQ(s.only_video_for(L"A"), L"all.mp4");
+    EXPECT_EQ(s.only_video_for(L"B"), L"all.mp4");
+    EXPECT_EQ(parse_settings(settings_to_json(s)).settings, s);
+    EXPECT_EQ(settings_to_json({}).find("only_videos"), std::string::npos);
+}

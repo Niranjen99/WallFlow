@@ -29,7 +29,9 @@ namespace wallflow {
 //     },
 //     "monitors": { "<monitor id>": "A", "<other monitor id>": "A" },
 //     "switch_together": false,
-//     "timers": { "A": 1, "B": 2 }
+//     "timers": { "A": 1, "B": 2 },
+//     "timer_durations": { "2": "10:00" },
+//     "only_videos": { "B": "koi-pond.webm" }
 //   }
 //
 // Every field is optional; a missing or invalid one keeps its default.
@@ -64,10 +66,21 @@ struct Settings {
     // Advanced timing: timer per Video letter (groups on the same timer switch together).
     // Letters not listed follow switch_together.
     std::map<std::wstring, int> video_timers;
+    // Advanced timing: seconds per timer (1 to 26), at least kMinInterval. A timer not listed
+    // switches every `interval`.
+    std::map<int, double> timer_durations;
+    // Play only one video on one group of monitors, by Video letter (file names). The other
+    // groups keep rotating. only_video (all monitors), when set, comes first.
+    std::map<std::wstring, std::wstring> only_videos;
 
     // The loop setting for `video`, or none.
     [[nodiscard]] LoopSetting loop_for(const std::filesystem::path& video) const;
     [[nodiscard]] bool compatible_for(const std::filesystem::path& video) const;
+    // How long a video plays on `timer`: its own duration, or the interval.
+    [[nodiscard]] double interval_for_timer(int timer) const;
+    // The one video the group with Video `letter` plays (only_video, else only_videos), or
+    // empty: it rotates.
+    [[nodiscard]] std::wstring only_video_for(std::wstring_view letter) const;
 
     friend bool operator==(const Settings&, const Settings&) = default;
 };
